@@ -552,8 +552,8 @@ func TestImageGenAcceptsMiniMaxImageModel(t *testing.T) {
 	}
 }
 
-// The effort pin (effortPin) is saved as its one value or "", and a save
-// from a page that doesn't send it (any page from before it existed)
+// The effort pin (effortPin) is saved as a level, "highest" or "", and a
+// save from a page that doesn't send it (any page from before it existed)
 // keeps what the user set.
 func TestEffortPinSavedAndKept(t *testing.T) {
 	home(t)
@@ -580,6 +580,20 @@ func TestEffortPinSavedAndKept(t *testing.T) {
 	}
 	if got := set(`{"effortPin":""}`); got.EffortPin != "" {
 		t.Fatalf("empty saved as %q", got.EffortPin)
+	}
+	// a level is saved as the pin's level, lowercased, and each of the two
+	// words that are no level is refused: none, which is thinking off, and
+	// a word no agent names
+	if got := set(`{"effortPin":"XHigh"}`); got.EffortPin != "xhigh" {
+		t.Fatalf("XHigh saved as %q", got.EffortPin)
+	}
+	for _, bad := range []string{"none", "top", "ultramega"} {
+		if _, _, err := Apply([]byte(`{"effortPin":"`+bad+`"}`), false); err == nil {
+			t.Errorf("effortPin %q was saved; it is no level", bad)
+		}
+		if got := settings.Load(); got.EffortPin != "xhigh" {
+			t.Errorf("a refused effortPin %q changed the saved pin to %q", bad, got.EffortPin)
+		}
 	}
 }
 
