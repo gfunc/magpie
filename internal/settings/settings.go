@@ -1277,6 +1277,19 @@ type Settings struct {
 	// switch for it with the level beside it, and a save that changes it
 	// tells the agents to write their files again (settingsapi.Apply).
 	EffortPin string `json:"effortPin,omitempty"`
+	// SubagentLevel is the thinking level Kimi Code's subagents run at,
+	// whatever the lead session's pick is: a level of catalog.EffortRank
+	// other than none. [secondary_model].default_effort carries one value
+	// for the whole pool and Kimi Code refuses it when a model of the pool
+	// can't take it, so the level is written into each pool model's own
+	// table, at the nearest level it has at or above it (its strongest above
+	// that), and the section is left empty: a subagent with no section
+	// value reads its own table's default, where the table declares one.
+	// "" for the subagents to follow the lead's pick as before
+	// (agent.kimiPoolEffort). Like EffortPin it
+	// is a fork setting, off by default, and a save that changes it tells
+	// the agents to write their files again (settingsapi.Apply).
+	SubagentLevel string `json:"subagentLevel,omitempty"`
 	// OrderedModels is the order an agent's lists put its models in, by
 	// agent id and then entry id, as the user dragged them on the Agents
 	// page (Codex's, #855): the ones named first, any other after them.
@@ -3244,6 +3257,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.EffortPin = strings.ToLower(strings.TrimSpace(s.EffortPin))
 	if s.EffortPin != "" && s.EffortPin != EffortPinHighest && (s.EffortPin == "none" || !slices.Contains(catalog.EffortRank, s.EffortPin)) {
 		return fmt.Errorf("an agent's thinking effort is pinned to a level such as %s, %q for each model's strongest, or empty for each agent's own pick, not %q", strings.Join(catalog.EffortRank[1:], ", "), EffortPinHighest, s.EffortPin)
+	}
+	s.SubagentLevel = strings.ToLower(strings.TrimSpace(s.SubagentLevel))
+	if s.SubagentLevel != "" && (s.SubagentLevel == "none" || !slices.Contains(catalog.EffortRank, s.SubagentLevel)) {
+		return fmt.Errorf("subagents run at a level such as %s, or empty to follow the agent's own pick, not %q", strings.Join(catalog.EffortRank[1:], ", "), s.SubagentLevel)
 	}
 	s.ImageGen = strings.TrimSpace(s.ImageGen)
 	if s.ImageGen != "" && s.ImageGen != "off" && !strings.Contains(s.ImageGen, "/") {

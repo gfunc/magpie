@@ -19,6 +19,48 @@ func effortPinLevel() string { return settings.Shared().EffortPin }
 // rather than a level of its own.
 func effortPinIsHighest() bool { return effortPinLevel() == settings.EffortPinHighest }
 
+// subagentLevel is the level Kimi Code's subagents run at whatever the
+// lead's pick is, "" while none is set.
+func subagentLevel() string { return settings.Shared().SubagentLevel }
+
+// tablesCarryTheSubagentLevel says each pool model's own table is written at
+// a level of magpie's (the pin's nearest, or the subagent level's upper
+// nearest), so [secondary_model].default_effort says nothing: one value for
+// the whole pool could only pull a model off its table's level.
+func tablesCarryTheSubagentLevel() bool { return effortPinned() || subagentLevel() != "" }
+
+// pooledEffort is the default_effort a takeover writes in the table of a
+// model that is in Kimi Code's subagent pool, while a subagent level is set:
+// the model's own level nearest it that is not below it, its strongest when
+// it has none that high. The pin's level for that model wins where the pin
+// is on, as it does for every table. "" when no subagent level is set, the
+// model is not in the pool, or the model offers no level EffortRank knows,
+// and the table is written as it would be without one.
+func pooledEffort(inPool bool, levels []string) string {
+	if p := pinnedEffort(levels); p != "" {
+		return p
+	}
+	want := subagentLevel()
+	if want == "" || !inPool || kimiHighestEffort(levels) == "" {
+		return ""
+	}
+	at := kimiEffortRank(want)
+	best, bestAt := "", len(catalog.EffortRank)
+	for _, l := range levels {
+		i := kimiEffortRank(l)
+		if i < at || i < 0 {
+			continue
+		}
+		if i < bestAt {
+			best, bestAt = l, i
+		}
+	}
+	if best == "" {
+		return kimiHighestEffort(levels)
+	}
+	return best
+}
+
 // pinnedEffort reports the effort a takeover should write for a model when
 // the pin is on: the model's strongest offered level under "highest"; under
 // a named level, the model's own level nearest it, a tie going up

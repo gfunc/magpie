@@ -53,8 +53,10 @@ var Keys = []string{
 	"replyModel", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
 	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "imageResolution", "classifyTimeout",
 	// and whether every model an agent runs is pinned to its highest
-	// thinking level while the agent is on magpie (effortPin)
-	"effortPin", // what every routing group does that says nothing of its own
+	// thinking level while the agent is on magpie (effortPin), and the
+	// level its subagents run at (subagentLevel)
+	"effortPin", "subagentLevel",
+	// what every routing group does that says nothing of its own
 	"groupSink", "groupFirstToken", "groupPatience",
 	"searcher", "searcherThen", "searcherEffort", "searchFirst", "fetch",
 	// updates
@@ -170,7 +172,7 @@ func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
 	// follows the effort pin and the level picked for it: both are
 	// written into the agents' own files, so a change to either has to
 	// reach them at once
-	if strings.TrimSpace(in.Vision) != strings.TrimSpace(cur.Vision) || in.EffortPin != cur.EffortPin {
+	if strings.TrimSpace(in.Vision) != strings.TrimSpace(cur.Vision) || in.EffortPin != cur.EffortPin || in.SubagentLevel != cur.SubagentLevel {
 		catalog.Touched()
 	}
 	return in, cur, nil
@@ -329,6 +331,9 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	}
 	if _, sent := fields["effortPin"]; !sent {
 		in.EffortPin = cur.EffortPin
+	}
+	if _, sent := fields["subagentLevel"]; !sent {
+		in.SubagentLevel = cur.SubagentLevel
 	}
 	if _, sent := fields["registryEffort"]; !sent {
 		in.RegistryEffort = cur.RegistryEffort

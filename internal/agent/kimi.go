@@ -100,8 +100,10 @@ func kimiDir(at place) (dir string, legacy bool) {
 // tool calling too, which kimi-cli has no word for and refuses. wrote is
 // what magpie wrote in them last (kimiOwn), and the tables come back with
 // what this write puts there. Each table's default_effort is the model's
-// own default (kimiDefaultEffort), or its strongest level while the pin is
-// on. The pick is the lead session's own: Kimi Code resolves it ahead of
+// own default (kimiDefaultEffort), the pin's level's nearest the model has
+// while the pin is on, or, for a model in the subagents' pool, the subagent
+// level's nearest it has at or above it (pooledEffort). The pick is the
+// lead session's own: Kimi Code resolves it ahead of
 // every table's default, and a subagent never reads it (it reads
 // [secondary_model].default_effort), so magpie does not copy it into the
 // tables.
@@ -109,6 +111,12 @@ func kimiModelTables(path string, legacy bool, wrote map[string]map[string]strin
 	var out []edit.Table
 	now := map[string]map[string]string{}
 	names, _ := edit.TOMLTables(path)
+	// the subagents' pool as it is on disk
+	sec, _, _ := kimiDoc(path)
+	pooled := map[string]bool{}
+	for _, alias := range sec.pool() {
+		pooled[alias] = true
+	}
 	for _, m := range sharedModels("kimi") {
 		name := "models." + strconv.Quote(magpieID+"/"+m.ID)
 		ctx := m.Context
@@ -180,7 +188,11 @@ func kimiModelTables(path string, legacy bool, wrote map[string]map[string]strin
 			}
 			// a default effort set by hand stays while the model has it;
 			// magpie's own is the model's own default (kimiDefaultEffort)
-			effs, def := kimiEfforts(m.Efforts, kimiDefaultEffort(m.DefaultEffort, m.Efforts), m.DefaultEffort, was["default_effort"], wrote[name])
+			prefer := kimiDefaultEffort(m.DefaultEffort, m.Efforts)
+			if p := pooledEffort(pooled[magpieID+"/"+m.ID], m.Efforts); p != "" {
+				prefer = p
+			}
+			effs, def := kimiEfforts(m.Efforts, prefer, m.DefaultEffort, was["default_effort"], wrote[name])
 			kvs = append(kvs, effs...)
 			if def != "" {
 				setWrote(now, name, "default_effort", def)
@@ -330,7 +342,9 @@ func kimiSubagentEffort(path string, wrote map[string]map[string]string, pick st
 // level) or no level the pool takes. Off is no level either, and is the
 // lowest of them: the pool takes it or it gets the pool's lowest.
 func kimiPoolEffort(pick string, levels []string) string {
-	if effortPinned() {
+	// as under the pin: each pool model's table is at the subagent level's
+	// nearest it has, and one section value would pull them off it
+	if tablesCarryTheSubagentLevel() {
 		return ""
 	}
 	if pick == "" || pick == "none" {
@@ -484,8 +498,8 @@ func kimiEffortRank(e string) int {
 // wrote what magpie wrote in the table last (kimiOwn): one set by hand
 // stays while the model has it. def is magpie's own default, "" when the
 // table keeps the user's.
-// prefer is the default kimiDefaultEffort resolved for this table: the
-// model's own default, or its strongest level while the pin is on. It
+// prefer is the default resolved for this table, kimiDefaultEffort's or
+// pooledEffort's where the table is in the subagents' pool. It
 // writes no default of its own: an emitted default_effort always sits
 // inside its table's support_efforts, so Kimi Code's start-up validation
 // takes the config.
@@ -591,10 +605,8 @@ func kimiIn(at place) *Agent {
 				}
 			}
 			mergeWrote(wrote, more)
-			// the subagents' own level: the pick, brought down to a level
-			// every model of the pool takes
 			pick, perr := kimiThinkingEffort(path)
-			if perr == nil || effortPinned() {
+			if perr == nil || tablesCarryTheSubagentLevel() {
 				more, advice, err := kimiSubagentEffort(path, old, pick)
 				if err != nil {
 					return err
