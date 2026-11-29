@@ -7,6 +7,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // The effort pin (settings' EffortPin, "highest") is the fork's ask that
@@ -99,5 +100,65 @@ func TestKimiEffortPinTakesEachTablesOwnCeiling(t *testing.T) {
 	}
 	if e != "ultra" {
 		t.Fatalf("default_effort %v, want the table's own ceiling ultra", e)
+	}
+}
+
+// A pin at a named level reaches Kimi Code's config through the same write
+// path: every magpie model table's default_effort is the model's own level
+// nearest the pin's, a tie going up, whatever the Agents-page pick says.
+// The pool here is one of each shape: takes the level, has one above and
+// none between, tops out below it, and floors above it. Read back from the
+// file as Kimi reads it.
+func TestKimiEffortPinWritesTheNamedLevelsNearest(t *testing.T) {
+	home := keptEffortHome(t)
+	if err := provider.Save(provider.Provider{ID: "mix", Name: "Mix", Chat: "https://example.test/v1", Key: "k", Models: []string{"has", "above", "below", "floor", "noneonly"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("mix", "https://example.test/v1", []catalog.Model{
+		{ID: "has", Efforts: []string{"low", "high", "xhigh"}},
+		{ID: "above", Efforts: []string{"low", "medium", "max"}},
+		{ID: "below", Efforts: []string{"low", "medium"}},
+		{ID: "floor", Efforts: []string{"max", "ultra"}},
+		{ID: "noneonly", Efforts: []string{"none"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".kimi-code", "config.toml")
+	writeFile(t, path, "")
+	pinAt(t, "xhigh")
+	a := kimi(home)
+	if err := a.Pick("model", "magpie/mix/has"); err != nil {
+		t.Fatal(err)
+	}
+	// a pick below the pin's level stands down to it, as under "highest"
+	if err := a.Apply("effort", "low"); err != nil {
+		t.Fatal(err)
+	}
+	ms := readKimiTOML(t, path)["models"].(map[string]any)
+	for model, want := range map[string]string{
+		"has":      "xhigh",  // takes it
+		"above":    "max",    // nothing between high and max: the upper nearest is max
+		"below":    "medium", // tops out below: its strongest
+		"floor":    "max",    // floors above: its lowest
+		"noneonly": "",       // no level to place: no key, its own default
+	} {
+		m, ok := ms[`magpie/mix/`+model].(map[string]any)
+		if !ok {
+			t.Fatalf("%s has no table: %v", model, ms)
+		}
+		if got, _ := m["default_effort"].(string); got != want {
+			t.Errorf("pin xhigh: %s's default_effort is %q, want %q", model, got, want)
+		}
+	}
+	// the pin off puts every table back at the model's own default
+	if err := settings.Save(settings.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	ms = readKimiTOML(t, path)["models"].(map[string]any)
+	if m := ms[`magpie/mix/has`].(map[string]any); m["default_effort"] != "high" {
+		t.Errorf("pin off: has's default_effort is %v, want its own default high", m["default_effort"])
 	}
 }

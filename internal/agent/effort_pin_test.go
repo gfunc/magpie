@@ -76,3 +76,55 @@ func TestPinnedEffort(t *testing.T) {
 		}
 	})
 }
+
+// pinAt saves the pin at a named level for the test and off after it.
+func pinAt(t *testing.T, level string) {
+	t.Helper()
+	if err := settings.Save(settings.Settings{EffortPin: level}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := settings.Save(settings.Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A pin at a named level puts every model at the level nearest it that the
+// model takes, a tie going up (catalog.NearestEffort): a model with the
+// level runs at it, one without at its own upper nearest where it has one,
+// else the one below. The words are the model's own.
+func TestPinnedEffortAtANamedLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pin    string
+		levels []string
+		out    string
+	}{
+		{"has it", "max", []string{"low", "high", "max"}, "max"},
+		{"no max, xhigh below and nothing above", "max", []string{"low", "medium", "high", "xhigh"}, "xhigh"},
+		{"tie goes up", "medium", []string{"low", "high"}, "high"},
+		{"pin above the model's top", "xhigh", []string{"low", "high"}, "high"},
+		{"pin below the model's floor", "minimal", []string{"low", "high", "max"}, "low"},
+		{"alias words", "max", []string{"light", "medium"}, "medium"},
+		{"none is no level", "max", []string{"none"}, ""},
+		{"unknown words", "max", []string{"turbo"}, ""},
+		{"nothing offered", "max", nil, ""},
+		{"highest still means the model's strongest", "highest", []string{"low", "medium", "high", "xhigh"}, "xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinAt(t, tc.pin)
+			if got := pinnedEffort(tc.levels); got != tc.out {
+				t.Errorf("pin %s: pinnedEffort(%v) = %q, want %q", tc.pin, tc.levels, got, tc.out)
+			}
+			if !effortPinned() {
+				t.Error("effortPinned says off while the pin is saved on")
+			}
+		})
+	}
+	t.Run("pin off", func(t *testing.T) {
+		if got := pinnedEffort([]string{"low", "high", "max"}); got != "" {
+			t.Errorf("pinnedEffort with the pin off = %q, want %q", got, "")
+		}
+	})
+}
