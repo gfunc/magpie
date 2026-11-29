@@ -53,14 +53,18 @@ function fixture(lang) {
 
 const W = {
   en: {
-    say: "Every model's own effort is its highest",
+    say: "Every model's own effort is",
     off: "Each model keeps the effort it comes with, and the level you pick for an agent stands.",
-    on: "magpie writes each model's own effort at its highest level, in every agent it has taken over.",
+    on: "magpie writes each model's own effort at that level's nearest it has, in every agent it has taken over.",
+    highest: "its highest",
+    xhigh: "xhigh",
   },
   zh: {
-    say: "每个模型自身的思考力度固定为最高",
+    say: "每个模型自身的思考力度固定为",
     off: "每个模型保留它自带的思考力度，你为代理选的档位照常生效。",
-    on: "magpie 把它接管的每个代理里的每个模型，自身思考力度都写成最高档。",
+    on: "magpie 把它接管的每个代理里的每个模型，自身思考力度都写成离这个档位最近的那一档。",
+    highest: "自己的最高档",
+    xhigh: "很高",
   },
 };
 const line = "#agents > .ag-pin";
@@ -68,7 +72,7 @@ const line = "#agents > .ag-pin";
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     for (const width of [1100, 640]) {
-      test(`${engine} ${lang} ${width}px: the Agents page's switch pins every model's effort to the highest`, async (t) => {
+      test(`${engine} ${lang} ${width}px: the Agents page's switch pins every model's effort`, async (t) => {
         const w = W[lang];
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
         const page = await browser.newPage({ viewport: { width, height: 700 } });
@@ -98,8 +102,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(fx.posts.length, 1);
         assert.equal(fx.posts[0].effortPin, "highest");
         for (const [k, v] of Object.entries(was)) assert.equal(fx.posts[0][k], v, `${k} changed`);
-        // and the hint says the other rule now
+        // and the hint says the other rule now; the level beside the switch
+        // is the model's own strongest until another is picked
         assert.equal(await page.locator(`${line} .ag-hint`).textContent(), w.on);
+        assert.equal(await page.locator(`${line} .ag-pin-level .v`).textContent(), w.highest);
 
         // off again, by its words
         await page.locator(`${line} .ag-pin-say`).click();
@@ -115,5 +121,59 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, []);
       });
     }
+  }
+}
+
+// The level beside the pin's switch: a pick there is saved as the pin's own
+// level, in every agent magpie has taken over, and turns the pin on when it
+// was off. The picker is a list whose words are the page's language. The save
+// changes nothing else.
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh"]) {
+    test(`${engine} ${lang}: the pin's level is picked beside its switch`, async (t) => {
+      const w = W[lang];
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      const page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
+      page.setDefaultTimeout(5000);
+      page.setDefaultNavigationTimeout(60000);
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      const fx = fixture(lang);
+      await page.route("**/*", fx.serve);
+      t.after(() => browser.close());
+      await page.goto("http://magpie.test/");
+      const sw = page.locator(`${line} .lib-switch`);
+      const btn = page.locator(`${line} .ag-pin-level`);
+      await btn.waitFor();
+      const was = { ...fx.settings };
+
+      // the pin off: a level picked turns it on, and the save carries the
+      // pin alone. The button sits in the switch's own label, so opening it
+      // must not toggle the switch: no save before a level is chosen
+      assert.equal(await sw.getAttribute("aria-checked"), "false");
+      await btn.click();
+      await page.locator("#pop:not([hidden])").waitFor();
+      assert.equal(await sw.getAttribute("aria-checked"), "false", "opening the level picker toggled the switch");
+      assert.equal(fx.posts.length, 0, "opening the level picker saved something");
+      await page.locator("#pop:not([hidden]) #list li", { hasText: w.xhigh }).first().click();
+      await page.locator(`${line} .lib-switch[aria-checked="true"]`).waitFor();
+      assert.equal(fx.posts.length, 1);
+      assert.equal(fx.posts[0].effortPin, "xhigh", "the pick was not saved as the pin's level");
+      for (const [k, v] of Object.entries(was)) assert.equal(fx.posts[0][k], v, `${k} changed`);
+      await page.locator(`${line} .ag-pin-level .v`, { hasText: w.xhigh }).waitFor();
+      assert.equal(await page.locator(`${line} .ag-hint`).textContent(), w.on);
+
+      // another level, with the pin on: saved as it is, and the pin stays on
+      await page.keyboard.press("Escape");
+      await page.locator("#pop").waitFor({ state: "hidden" });
+      await btn.click();
+      await page.locator("#pop:not([hidden]) #list li", { hasText: w.highest }).first().click();
+      await page.locator(`${line} .ag-pin-level .v`, { hasText: w.highest }).waitFor();
+      assert.equal(fx.posts.length, 2);
+      assert.equal(fx.posts[1].effortPin, "highest");
+      assert.equal(await sw.getAttribute("aria-checked"), "true");
+
+      assert.deepEqual(errors, []);
+    });
   }
 }
