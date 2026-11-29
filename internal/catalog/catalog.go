@@ -130,6 +130,11 @@ type Model struct {
 	// (gateway Request.Tier): Codex offers it the tiers of its own entry
 	// for the same model, Fast on another GPT model.
 	OwnTier bool `json:",omitempty"`
+	// FastOffered is set on a model the user said serves Fast though its
+	// vendor's list offers no tier (provider.FastOffered, #8107): Codex is
+	// offered Fast on the entry the vendor lists it under too. Not kept
+	// with a list: it is the user's, worked out each time.
+	FastOffered bool `json:"-"`
 	// CodexFast is set on a GPT model a ChatGPT account serves itself, not
 	// through a routing group: one Codex's /fast (service_tier "priority")
 	// is asked of, which OpenCode is offered as fast variants (#2379).
@@ -1193,6 +1198,11 @@ func pricedBy(all map[string]mdProvider, at int, providers []string, id string) 
 	// and a relay's rename of a model none of them lists as given
 	// (claude-deepseek-v4.1-flash[1M] is deepseek-v4.1-flash, #1383)
 	if r, _, ok := renamed(b); ok {
+		return PricedBy(providers, r)
+	}
+	// A dotted version can be known only after the window mark comes off,
+	// too. A listed window variant still stands as its own model.
+	if r, _ := unmarked(b); r != b && !knownModel(b) {
 		return PricedBy(providers, r)
 	}
 	return Price{}, false

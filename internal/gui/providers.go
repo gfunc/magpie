@@ -93,6 +93,15 @@ type modelJSON struct {
 	Tier     string `json:"tier,omitempty"`
 	CanFast  bool   `json:"canFast,omitempty"`
 	CanUltra bool   `json:"canUltra,omitempty"`
+	// Listed is the reasoning levels the vendor's list gives a model the
+	// user said takes others (Override, provider.ModelEffortOverrides,
+	// #8107), which Efforts are then. FastOffered is the user's word that
+	// it serves Fast though the list offers no tier, which Offers says
+	// can be given (provider.FastOffered)
+	ListedEfforts []string `json:"listedEfforts,omitempty"`
+	Override      bool     `json:"override,omitempty"`
+	FastOffered   bool     `json:"fastOffered,omitempty"`
+	Offers        bool     `json:"offers,omitempty"`
 	// Vendor is the provider's own id of a model the user lists by
 	// another (provider.SetModelID), "" for one listed by its own; IDs
 	// says the provider's models can be given ids at all (a key's)
@@ -339,8 +348,9 @@ type providerJSON struct {
 	// a key can carry its own account's balance query, where the
 	// provider's token is another account's (provider.KeyBalanceAuth)
 	KeyBalanceAuth bool `json:"keyBalanceAuth,omitempty"`
-	// a StepFun provider's Step Plan windows, told only to a platform
-	// sign-in: which site's, and whether one is kept
+	// a StepFun provider's Step Plan windows, told to its key or to a
+	// platform sign-in: which site's, whether one is kept, and whether the
+	// key is told them
 	StepPlan *stepPlanJSON `json:"stepPlan,omitempty"`
 	// a Qwen AI platform Token Plan's windows, told only to a sign-in on
 	// the platform: whether magpie has one, and whose
@@ -647,6 +657,9 @@ type stepPlanJSON struct {
 	// Ended: the vendor has ended the kept sign-in, and a new one is asked
 	// for (Baidu Qianfan's alone tells it)
 	Ended bool `json:"ended,omitempty"`
+	// KeyReads: the provider's key is told its Step Plan's windows
+	// (provider.StepPlanByKey), so no sign-in is asked for
+	KeyReads bool `json:"keyReads,omitempty"`
 }
 
 // qianwenPlanJSON: whether magpie has a sign-in to the Qwen AI platform
@@ -668,6 +681,10 @@ type accountJSON struct {
 	Builtin string `json:"builtin,omitempty"`
 	// WSL is the distro Claude Code runs in, for a Windows with none of its own
 	WSL string `json:"wsl,omitempty"`
+	// NoUsage: magpie reads none of these accounts' usage
+	// (provider.UsageWithheld), so each row says why, not "No allowance
+	// reported" (KorwinTeo on X)
+	NoUsage bool `json:"noUsage,omitempty"`
 }
 
 // agentNamed is agent.Find among the agents built once for the request
@@ -1147,13 +1164,13 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		}
 	}
 	if site := provider.StepFunSite(p); site != "" {
-		out.StepPlan = &stepPlanJSON{site, provider.StepFunSignedIn(p.ID), provider.StepFunSignInURL(site), provider.StepFunBookmarklet(), false}
+		out.StepPlan = &stepPlanJSON{site, provider.StepFunSignedIn(p.ID), provider.StepFunSignInURL(site), provider.StepFunBookmarklet(), false, provider.StepPlanByKey(p)}
 	}
 	if provider.QianwenPlan(p) {
 		out.QianwenPlan = &qianwenPlanJSON{provider.QianwenSignedIn(p.ID), provider.QianwenAccount(p.ID)}
 	}
 	if provider.QianfanPlan(p) {
-		out.QianfanPlan = &stepPlanJSON{"", provider.QianfanSignedIn(p.ID), provider.QianfanSignInURL, provider.QianfanBookmarklet(), provider.QianfanEnded(p.ID)}
+		out.QianfanPlan = &stepPlanJSON{"", provider.QianfanSignedIn(p.ID), provider.QianfanSignInURL, provider.QianfanBookmarklet(), provider.QianfanEnded(p.ID), false}
 	}
 	out.Key.Set = p.Key != ""
 	out.Key.Masked = provider.Mask(p.Key)
@@ -1269,6 +1286,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if pp, ok := provider.PluginOf(p.ID); ok && p.IsPlugin() {
 			// a plugin's sign-in: the page follows it by the provider's id
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
+			out.Account.NoUsage = provider.UsageWithheld(pp.ID)
 			out.Account.Logins = provider.Logins(p.ID)
 			if out.Icon == "" || out.Icon == "generic" {
 				out.Icon = out.Account.Icon
@@ -1337,6 +1355,10 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		window := p.WindowIn(m, set)
 		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: provider.EffortsOf(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), ListedOutput: provider.OutputWithin(provider.ListedWindow(m), p.ReplyLimitIn(m, settings.Settings{})), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID], Inputs: mediaInputs(provider.InputsOf(m))}
 		j.Maker, j.Released = modelMaker(m.ID, m.Name), cmp.Or(m.Released, catalog.ReleasedOf(m.ID))
+		if levels := held.ModelEffortOverrides[ref]; len(levels) > 0 {
+			j.ListedEfforts, j.Efforts, j.Override = j.Efforts, slices.Clone(levels), true
+		}
+		j.FastOffered, j.Offers = held.ModelFastOffered[ref], provider.FastOfferable(p)
 		list, listed, free := pricer.Prices(set, m.ID)
 		j.Zero = !m.Free && free
 		if j.Keys, j.KeyCount = keysApart(m.Keys, onKeys, keyAt); j.KeyCount == len(j.Keys) {
@@ -3635,11 +3657,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if q, err := provider.Find(p.ID); err == nil {
 				p = q
 			}
-			if p.IsRemoteMagpie() {
+			if p.IsRemoteMagpie() || p.IsPlugin() {
 				// and those set aside before it: another magpie's list
 				// is followed in the background, so an editor opened
 				// before still holds a pick that list dropped, and its
-				// Save put it back (CryptoSarom on X)
+				// Save put it back (CryptoSarom on X); so is a plugin's,
+				// whose listing after a sign-out sets aside the models
+				// only the removed account listed
 				for _, m := range p.Delisted {
 					if !slices.Contains(dropped, m) {
 						dropped = append(dropped, m)

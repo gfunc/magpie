@@ -346,7 +346,7 @@ async function readsNote(host) {
   if (!r || r.asked || r.gateway || !r.found?.length || !host.isConnected) return;
   const box = el("div", "reads-note");
   const names = r.found.map((x) => x.name).join(t(", "));
-  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted here yet.", { names })));
+  box.append(el("p", "", t("magpie reads no agent's session files until you allow it, so {names} calls aren't counted yet.", { names })));
   const go = el("button", "text primary", t("Count {names}", { names }));
   go.type = "button";
   go.onclick = async () => {
@@ -1065,6 +1065,7 @@ function usageSum(groups) {
 function renderUsage() {
   const u = usage;
   const view = $("#view-usage");
+  redrawSpendCards();
   showUsageFolds();
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
@@ -1084,7 +1085,7 @@ function renderUsage() {
   if (empty) {
     stats.classList.add("empty");
     const none = noCallsIn(period);
-    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through the gateway and the calls Claude Code's and Codex's own session files record are counted here, with no provider set up.")));
+    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + t("Calls through magpie are counted here. Agents' own calls are under Requests › not through magpie.")));
     readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
@@ -1508,15 +1509,50 @@ async function hideUsageAgent(id, hide) {
 let quotaHidOpen = false; // the hidden cards listed under their line
 let usagePeek = ""; // a card a menu bar cell asked for, shown though hidden
 new MutationObserver(() => { if ($("#view-usage").hidden) usagePeek = ""; }).observe($("#view-usage"), { attributes: true, attributeFilter: ["hidden"] });
-const cardHideKind = (q) => q.balance && !q.windows?.length && !q.plan ? "balance" : "plan";
+const cardHideKind = (q) => q.spend ? "spend" : q.balance && !q.windows?.length && !q.plan ? "balance" : "plan";
 const cardHideKey = (q) => trayCardID(q) + "|" + cardHideKind(q);
 // the keys a card as drawn stands for: a plan's card carrying its key's
 // balance (keyCards) hides both
 const cardHideKeys = (q) => [cardHideKey(q), ...(q.balanceCard ? [q.balanceCard + "|balance"] : [])];
 const hiddenCards = () => new Set(state.settings?.usageCardsHidden || []);
 const cardPeeked = (q) => !!usagePeek && (trayCardID(q) === usagePeek || q.provider === usagePeek);
-// overviewCards: the cards the Overview draws, a provider's keys sharing
-// one balance already one card (sharedBalances), the hidden left out
+// spendCards: a card for each provider the period's calls went to that
+// has none of its own, no balance or plan to read (Puremilk_chun on X: a
+// pay-as-you-go DashScope key had no card at all): what magpie counted of
+// it, from the summary (usage.providers). One with no call in the period
+// has nothing to say, as in the Models list.
+function spendCards(list) {
+  const has = new Set(list.map((q) => q.provider));
+  return (usage?.providers || []).filter((g) => g.calls && !has.has(g.id))
+    .map((g) => ({ provider: g.id, name: g.name, icon: g.icon, windows: [], spend: g }));
+}
+const withSpendCards = (list) => list && [...list, ...spendCards(list)];
+// spendRow: such a card's figures, laid out as a balance's: what the calls
+// cost (their count when no price is known), then the calls and tokens
+function spendRow(sub) {
+  const g = sub.spend, cost = fmtCost(g, sub.provider), tokens = usageTokens(g);
+  const b = el("div", "quota-balance quota-spend");
+  b.title = t("Calls through magpie in this period: the provider tells no balance magpie can read");
+  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || fmtN(g.calls)));
+  const line = [cost && spendCalls(g), tokens && t("{n} tokens", { n: fmtN(tokens) })].filter(Boolean);
+  if (line.length) b.append(el("div", "quota-read", line.join(" · ")));
+  return b;
+}
+const spendCalls = (g) => t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) });
+// spendText: the same in one line, for the table
+const spendText = (sub) => [fmtCost(sub.spend, sub.provider), spendCalls(sub.spend)].filter(Boolean).join(" · ");
+// the cards follow the summary: drawn again when its providers' figures
+// change, a period picked or a call made
+let spendDrawn = "";
+function redrawSpendCards() {
+  const now = JSON.stringify(usage?.providers || []);
+  if (now === spendDrawn) return;
+  spendDrawn = now;
+  if (quotas) renderQuotas();
+}
+// overviewCards: the cards the Overview draws (withSpendCards), a
+// provider's keys sharing one balance already one card (sharedBalances),
+// the hidden left out
 function overviewCards(list) {
   const hid = hiddenCards();
   list = sharedBalances(list);
@@ -1643,10 +1679,24 @@ function quotaCardMenu(target, card, subs, from) {
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
   ]);
 }
+// keysMore: a provider's card of many keys, the rest behind "Show {n}
+// more keys" (usageKeysAll, kept in app.js beside keysFolded)
+function keysMore(provider, n) {
+  const b = el("button", "text quota-keys-more", n ? t("Show {n} more keys", { n }) : t("Show fewer keys"));
+  b.type = "button";
+  b.setAttribute("aria-expanded", String(!n));
+  b.onclick = () => {
+    if (n) usageKeysAll.add(provider); else usageKeysAll.delete(provider);
+    keep("usageKeysAll", [...usageKeysAll]);
+    renderQuotas();
+    backToReader($("#view-usage"));
+  };
+  return b;
+}
 // hiddenQuotas: the cards the Overview leaves out, those the line lists
 function hiddenQuotas() {
   const hid = hiddenCards();
-  return quotas && hid.size ? sharedBalances(quotas).filter((q) => hid.has(cardHideKey(q)) && !cardPeeked(q)) : [];
+  return quotas && hid.size ? sharedBalances(withSpendCards(quotas)).filter((q) => hid.has(cardHideKey(q)) && !cardPeeked(q)) : [];
 }
 // renderQuotaHid: the line under the cards saying how many are hidden,
 // opening them, each with Unhide, and Show all
@@ -1679,7 +1729,7 @@ function renderQuotaHid() {
     r.dataset.id = cardHideKey(q);
     r.append(icon(q.icon));
     const who = el("div", "who");
-    who.append(el("div", "name", quotaName(q)), el("div", "sub", [q.alias || q.user, t(cardHideKind(q) === "balance" ? "Balance" : "Plan")].filter(Boolean).join(" · ")));
+    who.append(el("div", "name", quotaName(q)), el("div", "sub", [q.alias || q.user, t({ balance: "Balance", spend: "Cost" }[cardHideKind(q)] || "Plan")].filter(Boolean).join(" · ")));
     const b = el("button", "text us-unhide", t("Unhide"));
     b.type = "button";
     b.onclick = (e) => { e.stopPropagation(); hideQuotaCards([cardHideKey(q)], false); };
@@ -2211,6 +2261,10 @@ function ledTierText(r) {
   const parts = [];
   if (r.tier_asked) parts.push(t("asked {tier}", { tier: r.tier_asked }));
   if (r.tier_sent && r.tier_sent !== r.tier_asked) parts.push(t("sent {tier}", { tier: r.tier_sent }));
+  // a fast tier that went out without it: the upstream turned it away and
+  // it was asked again at the usual speed (#8107), or its provider isn't
+  // sent tiers
+  else if (!r.tier_sent && ["priority", "ultrafast", "fast"].includes(r.tier_asked)) parts.push(t("not sent fast"));
   if (r.tier_served) parts.push(t("answered {tier}", { tier: r.tier_served }));
   return parts.join(" · ");
 }
@@ -2366,7 +2420,13 @@ function ledDetail(r) {
     cx.append(el("p", "cx-none", t("What was said stays on {computer}: sync shares the usage alone.", { computer: r.computerName || r.computer })));
   } else {
     cx.append(el("p", "cx-none", t("Loading…")));
-    ledLoadContent(r).then((c) => { if (cx.isConnected) cx.replaceChildren(ledContentBox(c)); });
+    ledLoadContent(r).then((c) => {
+      if (!cx.isConnected) return;
+      cx.replaceChildren(ledContentBox(c));
+      // the conversation an agy request the gateway logged was found in:
+      // agy sends no session header (wodtroz on X)
+      if (c.session && !r.session) add("Session ID", c.session);
+    });
   }
   box.append(cx);
   detail.append(box);
@@ -2390,7 +2450,11 @@ function ledLoadContent(r) {
     // the window can hold the next calls of a quick tool loop too: the one that
     // ended nearest the request's own end is its call
     const at = r.source === "log" ? t0 : t0 + (r.ms || 0);
-    const q = new URLSearchParams({ agent: r.agent, session: r.native_session || r.session || "", from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    const session = r.native_session || r.session || "";
+    const q = new URLSearchParams({ agent: r.agent, session, from: new Date(a).toISOString(), to: new Date(b).toISOString(), at: new Date(at).toISOString() });
+    // a request the gateway logged with no session (agy sends none) is
+    // found by its counts, as Usage pairs it with the agent's own step
+    if (!session && r.source !== "log") for (const k of ["in", "out", "cache_read", "cache_write"]) if (r[k]) q.set(k, r[k]);
     const pending = api("usage/requests/content?" + q).catch(() => ({ found: false, why: "read" })).then((c) => {
       if (!c.found && ledContent.get(key) === pending) ledContent.delete(key);
       return c;
@@ -2401,14 +2465,19 @@ function ledLoadContent(r) {
 }
 const LED_WHY = {
   session: "No session was named with this request, so its session file can't be found",
-  agent: "magpie reads the session files of Claude Code, Claude Desktop and Codex only",
+  // the agents whose files say what was said in each request, as the server names them
+  agent: "magpie reads what was said in a request from the session files of {agents}",
+  off: "Reading this agent's session files is turned off in Settings › Privacy",
   missing: "This request isn't in the agent's session files: they may be deleted, moved, or not written yet",
   read: "The session file couldn't be read",
 };
 function ledContentBox(c) {
   const box = el("div", "cx");
   if (!c.found) {
-    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read)));
+    const agents = new Intl.ListFormat(intlLang(), { type: "conjunction" }).format(c.readers || []);
+    box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read, { agents })));
+    // its whole conversations are read, on the Sessions page
+    if (c.why === "agent" && c.sessions) box.append(el("p", "cx-none", t("This agent's conversations are on the Sessions page")));
     return box;
   }
   for (const [name, parts] of [["Input", c.input || []], ["Output", c.output || []]]) {
@@ -3999,6 +4068,19 @@ function renderLedger() {
       const k = el("span", "src search", t(r.provider ? "Web search" : "Search API"));
       k.title = t("magpie asked {api} to search the web for {agent}. The query is not kept, and it is not counted in any total.", { api: r.req || "—", agent: name });
       badges.append(k);
+    }
+    // a badge too long for the capped cell ends in an ellipsis inside it
+    // (@moonnoon94237 on X: the cell's edge cut one mid-letter): its words
+    // go in a box of their own, which text-overflow reaches and a flex
+    // box's own words it doesn't, and its tooltip starts with them whole.
+    // Only a long one gives way: a short one cut down to its floor showed
+    // half a letter and no ellipsis, so it stays whole (a wide character
+    // counts an em, any other about six tenths)
+    for (const b of badges.children) {
+      const words = b.textContent;
+      b.replaceChildren(el("span", "src-t", words));
+      if ([...words].reduce((n, c) => n + (c >= "\u2e80" && c <= "\uffef" ? 1 : 0.6), 0) > 3) b.classList.add("src-long");
+      b.title = b.title && b.title !== words ? words + "\n" + b.title : words;
     }
     if (badges.childElementCount) wc.append(badges);
     // the model sent is what the gateway sent the vendor: a session file has none

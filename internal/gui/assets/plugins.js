@@ -1738,13 +1738,20 @@
     const d = el("div", "sub pm-mw pm-page");
     const reads = (p.reads || []).map((r) => t(READS[r] || r));
     const page = p.replaces && t(PAGES[p.replaces] || p.replaces);
-    d.textContent = d.title = page
+    // hooks and a page's service run outside its sandbox: what they can
+    // read is said on the same line, whatever the page's reads (#4187)
+    const hosted = p.hooks || p.service;
+    const base = page
       ? reads.length
         ? t("Takes the place of the {page} page, and can read {reads}", { page, reads: reads.join(t(", ")) })
-        : t("Takes the place of the {page} page, and reads nothing of magpie's", { page })
+        : hosted ? t("Takes the place of the {page} page", { page }) : t("Takes the place of the {page} page, and reads nothing of magpie's", { page })
       : reads.length
         ? t("Adds a page to the sidebar, which can read {reads}", { reads: reads.join(t(", ")) })
-        : t("Adds a page to the sidebar, which reads nothing of magpie's");
+        : t(hosted ? "Adds a page to the sidebar" : "Adds a page to the sidebar, which reads nothing of magpie's");
+    const access = hosted && t(p.hooks && p.service ? "runs hooks and a local service that can read local files, including your agents' sessions"
+      : p.hooks ? "runs hooks that can read local files, including your agents' sessions" : "runs a local service that can read local files, including your agents' sessions");
+    if (hosted) d.classList.add("wraps");
+    d.textContent = d.title = access ? t("{page}; {access}", { page: base, access }) : base;
     return d;
   }
 
@@ -1998,7 +2005,9 @@
     const pageKey = l.package + "\n" + (document.documentElement.lang || "en");
     const had = pages.get(pageKey);
     const day = (p) => {
-      const at = l.github && !entryOf(l.package) ? l.github.pushed : p.updated;
+      // the page's own date (npm's, or a repository's release or tag, #5206)
+      // when it has one; Go's zero time "0001-…" sorts below "1"
+      const at = p.updated > "1" ? p.updated : l.github?.pushed;
       upd.textContent = at && !at.startsWith("0001") ? new Date(at).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) : "—";
     };
     if (had) day(had);

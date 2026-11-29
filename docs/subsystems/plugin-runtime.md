@@ -312,11 +312,16 @@ starts a Bun host.
   `/api/plugin-pages/read` and `/options`. The bridge
   ([`pagebridge.js`](../../internal/gui/pagebridge.js)) gives it
   `magpie.context` and posts its height (`size`), which the window holds
-  to 0..2400px. A panel that throws, or doesn't say hello in 10s, is
-  replaced by its own card ("{name} stopped working", Try again); the page
-  around it and the panels beside it go on. The size watch's own
-  "ResizeObserver loop" notice, which WebKit gives a sandboxed page as a
-  bare "Script error.", is not a throw.
+  to 0..2400px. A provider editor's panel box clips with `overflow: clip`,
+  not `hidden` (app.css): a box that clips by `hidden` may shrink to
+  nothing in the editor's grid, so when Advanced opened and the body
+  started to scroll, the panel's row was squeezed under the rows after it
+  (#7570, `plugin-provider-panel.test.cjs`). Safari before 16 has no
+  `clip` and keeps `hidden`, so there the row can still be squeezed. A
+  panel that throws, or doesn't say hello in 10s, is replaced by its own
+  card ("{name} stopped working", Try again); the page around it and the panels beside it go on. The size
+  watch's own "ResizeObserver loop" notice, which WebKit gives a sandboxed
+  page as a bare "Script error.", is not a throw.
 - **Titles and look.** `magpie.page.titles` and a panel's `titles`, an
   object of language code to title (`plugin.titles`: trimmed, empty ones
   and a non-object dropped), name the tab and the panel's heading in the
@@ -393,7 +398,13 @@ starts a Bun host.
 - **The Plugins page** says, on the row, where a plugin's panels go and
   what they read, and which page it takes the place of (`panelsLine`,
   `pageLine` in [`plugins.js`](../../internal/gui/assets/plugins.js)),
-  with a Panels chip.
+  with a Panels chip. A page's reads don't bound what its package can
+  read: request hooks (`WindowSpec.Hooks`, from `Gateway`) and a page's
+  local service run outside its sandbox, so the row and `magpie plugin
+  list`'s page line say they can read local files, agents' sessions
+  included, before the plugin is turned on too (#4187). A page with
+  neither says it reads nothing of magpie's when it asks for no reads.
+  Saying so reads package.json only: it starts no host and no service.
 
 Tests: `TestWindowPanels`, `TestPluginPanelsServedShutIn`,
 `TestPluginPanelsReadWhatTheyDeclared`, `TestPluginPageReplacesFirstWins`,

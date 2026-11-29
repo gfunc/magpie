@@ -276,6 +276,12 @@ type Request struct {
 	// video (videoInput): a video of an earlier turn is told of in words
 	// (attachmentText) where it would go as a video block (video_input.go)
 	videoOff bool
+	// audioOn is set on a request built for a plugin's model known to
+	// take audio (takesAudio): a sound given inline goes to it as an audio
+	// block on Messages. Anthropic's own API has none, and a vendor or
+	// relay speaking Messages may turn one away, so to any other it is
+	// told of in words.
+	audioOn bool
 	// signer, on a request built for chat completions, is the provider
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
@@ -283,6 +289,11 @@ type Request struct {
 	// draws asks the model for images beside text: a drawing asked on
 	// Gemini's API of a model not named for images (drawCodeAssist).
 	draws bool
+	// hideThoughts marks a Gemini client that didn't ask includeThoughts:
+	// its whole reply goes without thought parts, as Google's does
+	// (render). A stream still carries them: the loop guard reads a
+	// stream as the client is sent it, and would miss a loop it isn't sent.
+	hideThoughts bool
 
 	// strictSaid has a Chat request's tools say strict as each is set,
 	// false included, as OpenCode's own do: Zen's free tier
@@ -512,6 +523,10 @@ type Event struct {
 	MsgID  string
 	Model  string
 	Stop   string // stop | length | tool | filter
+	// AnthropicStop is the Messages stop_reason before normalization, for
+	// reasons with no distinct Stop value; StopSequence is its stop word.
+	AnthropicStop string
+	StopSequence  *string
 	// Code: for KError, the source error or safety-filter code (rate_limit,
 	// server_error, bio_policy, content_filter…); RequestID: the vendor's id for the
 	// request the event is of, when it is known by then
@@ -757,6 +772,8 @@ type Result struct {
 	Model            string
 	Parts            []Part
 	Stop             string
+	AnthropicStop    string
+	StopSequence     *string
 	Usage            Usage
 	SafeguardResults json.RawMessage
 	StopDetails      json.RawMessage
@@ -895,6 +912,7 @@ func (c *collector) add(ev Event) {
 	case KStop:
 		c.closeTool()
 		c.res.Stop = ev.Stop
+		c.res.AnthropicStop, c.res.StopSequence = ev.AnthropicStop, ev.StopSequence
 	case KUsage:
 		c.res.Usage.add(ev.Usage)
 		c.res.Usage.add(Usage{RequestID: ev.RequestID})

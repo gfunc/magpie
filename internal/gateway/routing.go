@@ -613,6 +613,12 @@ func failure(status int, body []byte) string {
 	// the words are matched decoded, too
 	body = wordsOf(body)
 	switch {
+	case bodyHas(body, claudeTUIErrLead):
+		// magpie's own error for Claude Code's interactive mode refusing
+		// or failing to start: its quoted TUI screen can mention a usage
+		// limit (such as the cold-resume dialog's "5-hour usage limit"),
+		// which is not an account out of quota, credit, or rate-limited
+		return failOther
 	case cutWords.Match(body):
 		// a plugin ended the turn on purpose: its upstream's stream died
 		// mid-call, and the call it was reading isn't the answer
@@ -1649,6 +1655,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	now := time.Now()
 	d := fallbackCooldown
 	why := failureOf(c, status, body)
+	if imageSizeLimitRefused(status, body) {
+		// The provider is fine for smaller images; only this request's image
+		// exceeds its limit, so a group may try a sibling without cooling it.
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if why == failOther && azureSuspended(c, status) {
 		// an Azure key that answered before, refused 401: its
 		// subscription disabled for its credit spent, back when Azure

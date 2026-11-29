@@ -413,6 +413,9 @@ type Agent struct {
 	// #7872). A folder holding only these (and skills) is no sign the
 	// agent is here.
 	readHere []string
+	// readDirs are directories another app creates inside Dir, no sign of
+	// this agent on their own: OpenCode's browser integration (#8068).
+	readDirs []string
 	// synced are the names in Dir magpie's Library writes for the agent
 	// (a folder's with a trailing "/"), and syncedKeys the files it
 	// writes some of the keys of, with those top-level keys: Codex's
@@ -532,7 +535,7 @@ func (a *Agent) Detected() bool {
 // configHere reports whether the agent's config file, or a folder it made
 // itself, is here.
 func (a *Agent) configHere() bool {
-	if _, ok := statKind(a.Path); ok && (a.pathOwn == nil || a.pathOwn()) && !a.syncedOnly(a.Path) {
+	if _, ok := statKind(a.Path); ok && (a.pathOwn == nil || a.pathOwn()) && !a.syncedOnly(a.Path) && !a.integrationOnly(a.Path) {
 		return true
 	}
 	return a.Dir != "" && !a.dirShared && agentDirBut(a.Dir, a.notSign)
@@ -540,13 +543,16 @@ func (a *Agent) configHere() bool {
 
 // notSign reports whether e, an entry in Dir, says nothing of the agent:
 // the sign-in magpie wrote (signIn), a file another app reads there
-// (readHere), or what magpie's Library wrote there (synced, syncedKeys).
+// (readHere), a directory another app creates (readDirs), what magpie's
+// Library wrote there (synced, syncedKeys), or a known third-party
+// integration's hooks with no agent settings (integrationOnly).
 func (a *Agent) notSign(e os.DirEntry) bool {
 	n := e.Name()
 	if e.IsDir() {
-		return slices.Contains(a.synced, n+"/")
+		return slices.Contains(a.readDirs, n) || slices.Contains(a.synced, n+"/")
 	}
-	return n == a.signIn || slices.Contains(a.readHere, n) || slices.Contains(a.synced, n) || a.syncedOnly(filepath.Join(a.Dir, n))
+	p := filepath.Join(a.Dir, n)
+	return n == a.signIn || slices.Contains(a.readHere, n) || slices.Contains(a.synced, n) || a.syncedOnly(p) || a.integrationOnly(p)
 }
 
 // binAt is where the agent's command name is, as magpie runs it: on

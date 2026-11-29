@@ -189,11 +189,18 @@ type Provider struct {
 	// offered on its Anthropic or Responses API by itself, as a custom
 	// provider's Searches does (#825): its config hook set searches on it
 	// (#2027), for a plugin in front of Claude's or Codex's API.
-	Searches  bool    `json:"searches,omitempty"`
-	SignedIn  bool    `json:"signedIn"`
-	AuthType  string  `json:"authType"`
-	AccountID string  `json:"accountId"`
-	Models    []Model `json:"models"`
+	Searches bool `json:"searches,omitempty"`
+	// DeferredTools says the provider's upstream takes Claude Code's
+	// deferred tools on its Anthropic API as Anthropic's does: a tool
+	// marked defer_loading, a tool_reference in a tool_result, the
+	// tool_addition blocks. Its config hook set deferredTools on it. A
+	// plugin that doesn't say so is sent them declared (#7350): a plugin
+	// that writes the tools into its vendor's prompt reads none of them.
+	DeferredTools bool    `json:"deferredTools,omitempty"`
+	SignedIn      bool    `json:"signedIn"`
+	AuthType      string  `json:"authType"`
+	AccountID     string  `json:"accountId"`
+	Models        []Model `json:"models"`
 	// FellBack says the plugin's models hook couldn't fetch its vendor's
 	// list and gave the default one back.
 	FellBack bool `json:"fellBack,omitempty"`
@@ -436,13 +443,21 @@ func Providers(ctx context.Context) ([]Provider, error) {
 // epoch, when given, is the invalidation the read began under: a newer
 // one that went by meanwhile stands, and ps is then only given back.
 func commitProviders(ps []Provider, epoch *uint64) []Provider {
+	ps, _ = keepProviders(ps, epoch)
+	return ps
+}
+
+// keepProviders is commitProviders, and gives the list kept before too
+// when the one kept now is another: nil when it is the same, nothing was
+// kept before, or a newer invalidation stood.
+func keepProviders(ps []Provider, epoch *uint64) (kept, before []Provider) {
 	// Serialize publishers without blocking Cached on Windows rename retries.
 	provWriteMu.Lock()
 	defer provWriteMu.Unlock()
 	provMu.Lock()
 	if epoch != nil && provEpoch != *epoch {
 		provMu.Unlock()
-		return ps
+		return ps, nil
 	}
 	ps = keepListed(ps, provCache)
 	ps = keepUnloaded(ps, provCache)
@@ -462,8 +477,9 @@ func commitProviders(ps []Provider, epoch *uint64) []Provider {
 	}
 	if err != nil || !sameList(was, b) {
 		listed()
+		return ps, was
 	}
-	return ps
+	return ps, nil
 }
 
 // sameList reports whether the providers was and the list b marshals to
@@ -497,7 +513,9 @@ var refreshProviders = func(ctx context.Context, epoch uint64) error {
 	if err := callWithTimeout(ctx, "providers", listingArgs(), &ps, refreshDeadline); err != nil {
 		return err
 	}
-	commitProviders(ps, &epoch)
+	if kept, before := keepProviders(ps, &epoch); before != nil {
+		relisted(before, kept)
+	}
 	return nil
 }
 
@@ -721,9 +739,7 @@ func UseCached(ps []Provider) {
 	}
 	provMu.Unlock()
 	// as asked with the plugins as they are now
-	listSeen.Lock()
-	listSeen.stamp, listSeen.set = seenStamp(), ps != nil
-	listSeen.Unlock()
+	seeList(ps != nil)
 }
 
 // Listed is every provider the plugins last listed, an off plugin's among

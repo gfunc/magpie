@@ -220,6 +220,10 @@ the memory, its file and the tab (`TestDigestOmitWhy`,
 A reply after a change carries `problem` when publishing the digest
 failed. The tab is in [plugins/library/client.js](../../internal/gui/assets/plugins/library/client.js)
 (`renderMemory`), tested by `internal/gui/tests/library-memory.test.cjs`.
+The search input stays connected while typing or an asynchronous read or
+semantic-ranking reply redraws the tab, so an IME commits its text once
+(`library-memory-ime.test.cjs`; Chromium uses CDP composition commands,
+WebKit checks the composition event lifecycle).
 A memory's row, folded, shows its first line and an ellipsis when more
 follow (`firstLine`, suggestions too); open, it shows every line as written
 (`library-memory-lines.test.cjs`).
@@ -310,8 +314,16 @@ further (`State.Since`), unless a range is picked.
   `gateway.AutoVision()`. A reasoning level picked (`State.Effort`,
   `SetEffort`) is fitted to the model's levels and sent as thinking with
   room for it (`gateway.WithSideEffort`, as Vision and Searcher do);
-  Default sends none. Run and the nightly tidy both use it
-  (`TestEffortPicked`).
+  Max, which a budget can't tell from xhigh, is named in
+  `output_config.effort` beside it, so a Codex model that takes max gets
+  max and the call is listed at max (`levelBeside`,
+  `TestSideMaxReachesCodex`); a Claude before adaptive thinking gets the
+  budget alone.
+  Default turns thinking off when the model supports it, else uses its
+  lowest supported level with room above the usual 4096-token reply for
+  that thinking (#6731); unknown levels still leave it to the provider
+  (`gateway.SideEffort`). Run and the nightly tidy both use it
+  (`TestEffortPicked`, `TestDreamDefaultReasoningThroughGateway`).
 - Each proposal is saved as an inferred candidate (To review) with its
   conversation as the source and the quote it rests on; at most 5 per
   conversation. A proposal whose quote isn't in what the user wrote
