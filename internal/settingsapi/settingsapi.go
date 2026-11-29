@@ -47,7 +47,7 @@ var Keys = []string{
 	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape",
 	"hideRequestText", "noStats", "noUsageStats", "otel",
 	// warm-ups and check-ins
-	"codexWarmup", "claudeWarmup", "agyWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
+	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
 	"replyModel", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
@@ -75,7 +75,6 @@ var Choices = map[string][]string{
 	"trayCurrency":    settings.TotalCurrencies,
 	"codexWarmup":     {"off", "week", "all"},
 	"claudeWarmup":    {"off", "week", "all"},
-	"agyWarmup":       {"off", "week", "all"},
 	"trayUsageEvery":  ints(settings.TrayEvery),
 	"dayStart":        {"0", "1", "2", "3", "4", "5", "6"},
 	"updateChannel":   {settings.UpdateStable, settings.UpdateDaily},
@@ -382,6 +381,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.LANKeyID = cur.LANKeyID
 	// Bark has its own route (bark); the page never sees its key
 	in.BarkServer, in.BarkKey, in.BarkDaily = cur.BarkServer, cur.BarkKey, cur.BarkDaily
+	// and Telegram and Discord theirs (alert-channels)
+	in.TelegramToken, in.TelegramChat, in.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.DiscordWebhook
 
 	in.Port = cur.Port                           // set on its own (port), which moves the gateway
 	in.CORSOrigins = cur.CORSOrigins             // set on its own (cors)
@@ -494,6 +495,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CodexResetLead = cur.CodexResetLead         // and how early before one expires (codex-reset-lead)
 	// and which resets, by the days they have left (codex-reset-days)
 	in.CodexResetDaysLeast, in.CodexResetDaysMost = cur.CodexResetDaysLeast, cur.CodexResetDaysMost
+	in.CodexResetWait = cur.CodexResetWait // and how near a week's renewal none is (codex-reset-wait)
 	// and which of them spend their credits, set there too
 	in.CodexNoCredits = cur.CodexNoCredits
 	in.CodexCreditsLast = cur.CodexCreditsLast   // and which only after everything else

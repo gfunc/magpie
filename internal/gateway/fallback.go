@@ -2927,6 +2927,13 @@ type holdWriter struct {
 	stuck string
 	// name is the provider's, for what stuck tells the agent
 	name string
+	// p is the try's provider, for a failure only its vendor's words
+	// make one another member may answer (wbModelState, #8096)
+	p provider.Provider
+	// modelState says the vendor's own body, before magpie told it in
+	// the agent's shape, was WorkBuddy's 400 11133 (wbModelState): the
+	// told body no longer has the code (writeVendorErrorFrom)
+	modelState bool
 	// budgeted says firstWait was cut to what was left of the walk's
 	// total time (groupBudget), so its running out is the budget's end,
 	// not this member being slow (#5113)
@@ -3888,7 +3895,7 @@ func (h *holdWriter) failed() bool {
 	if h.refused {
 		return !h.passing
 	}
-	return !h.passing && h.code() >= 400 && retryable(h.code(), h.errBody())
+	return !h.passing && h.code() >= 400 && (retryable(h.code(), h.errBody()) || h.modelState || wbModelState(h.p, h.code(), h.errBody()))
 }
 
 // mayAskAgain tells whether a failure now is still held, for the request
@@ -3937,6 +3944,10 @@ func refusalAsksAgain(n int) bool {
 
 // release sends a held reply after all: nobody else is left to try.
 func (h *holdWriter) release() {
+	h.releaseWithQuotaReset(time.Time{})
+}
+
+func (h *holdWriter) releaseWithQuotaReset(back time.Time) {
 	if h.passing || h.status == 0 {
 		return
 	}
@@ -3958,8 +3969,15 @@ func (h *holdWriter) release() {
 		}
 		return
 	}
+	b := retell(h.retold, h.held.Bytes())
+	if h.status == http.StatusTooManyRequests && !back.IsZero() {
+		if hinted := withQuotaResetHint(b, back); !bytes.Equal(hinted, b) {
+			h.header.Del("Content-Length")
+			b = hinted
+		}
+	}
 	h.pass()
-	h.w.Write(retell(h.retold, h.held.Bytes()))
+	h.w.Write(b)
 	h.flush()
 }
 
