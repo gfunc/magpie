@@ -2018,20 +2018,39 @@ const desktopLongestLine = () => agSwitchLine("ag-longest", !!state.settings?.de
   status(t("Saved — quit and reopen Claude Desktop to see it"), "ok");
 });
 
-// effortPinLine: the pin that writes every model's own effort at its
-// highest level, in every agent magpie has taken over. It is saved through
-// the Settings page's own save, so the agents' files are written again
-// after it. The Settings page need not have been opened: its settings are
-// read first, the same lazy read the agent rows do. What the words say is
-// what magpie writes, and no more: the pin writes over an agent's own
-// pick in Codex and Claude Code, and Kimi Code's lead session starts at
-// the Agents-page pick.
+// effortPinLine: the pin that writes every model's own effort at one
+// level, in every agent magpie has taken over: the model's own strongest
+// (Highest) or a named level, which every model takes at the nearest level it
+// has. The level is picked beside the switch, and a pick there turns the pin
+// on. Both save through the Settings page's own save, so the agents' files
+// are written again after them. The Settings page need not have been opened:
+// its settings are read first, the same lazy read the agent rows do. What
+// the words say is what magpie writes, and no more: the pin writes over an
+// agent's own pick in Codex and Claude Code, and Kimi Code's lead session
+// starts at the Agents-page pick.
 const effortPinLine = () => {
-  const pinned = state.settings?.effortPin === "highest";
-  return agSwitchLine("ag-pin", pinned, t("Every model's own effort is its highest"), pinned ? t("magpie writes each model's own effort at its highest level, in every agent it has taken over.") : t("Each model keeps the effort it comes with, and the level you pick for an agent stands."), async (on) => {
-    if (!prefs) await loadSettings();
-    await savePrefs({ ...prefsKeep(prefs), effortPin: on ? "highest" : "" });
-  });
+  const pin = state.settings?.effortPin || "";
+  const levels = ["highest", "low", "medium", "high", "xhigh", "max", "ultra"];
+  const word = (v) => v === "highest" ? t("its highest") : t(v);
+  const save = (v) => {
+    if (!prefs) return loadSettings().then(() => savePrefs({ ...prefsKeep(prefs), effortPin: v }));
+    return savePrefs({ ...prefsKeep(prefs), effortPin: v });
+  };
+  // the switch redraws the list after its own save (agSwitchLine); the
+  // picker's save redraws it here, so the switch turns on with the level
+  const l = agSwitchLine("ag-pin", pin !== "", t("Every model's own effort is"), pin ? t("magpie writes each model's own effort at that level's nearest it has, in every agent it has taken over.") : t("Each model keeps the effort it comes with, and the level you pick for an agent stands."), async (on) => save(on ? "highest" : ""));
+  const cur = levels.includes(pin) ? pin : "highest";
+  const b = el("button", "field ag-pick ag-pin-level");
+  b.type = "button";
+  b.dataset.key = "effortPin";
+  b.append(el("span", "v", word(cur)), el("span", "chev", svg(CHEV, 11, 1.7)));
+  b.title = t("The level the pin writes: a model takes it at the nearest level it has");
+  b.setAttribute("aria-label", b.title);
+  // a list picker, not the effort slider: the slider's save goes to an
+  // agent's field (api set), and this pick is the pin's own setting
+  b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "effortPin", label: "pinned effort", value: cur, options: levels.map((v) => ({ value: v, label: word(v) })), onPick: async (v) => { await save(v); renderAgents(); } }, b, ev);
+  l.querySelector(".ag-hint")?.before(b);
+  return l;
 };
 
 // daemonRestart: the button that restarts Codex's background app-server

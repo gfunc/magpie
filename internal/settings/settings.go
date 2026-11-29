@@ -1260,15 +1260,17 @@ type Settings struct {
 	// carry one (Cursor Private Inference, #1003): one of the levels in
 	// provider.MemberEfforts.
 	AgentEfforts map[string]string `json:"agentEfforts,omitempty"`
-	// EffortPin is that every model an agent runs, while magpie has taken
-	// the agent over, starts at its own highest thinking level whatever the
-	// agent or the user picked: "highest" for that, "" for each agent's
-	// pick to stand (agent.effortPinned). The write paths are the takeover
-	// ones alone — a model picked on the Agents page and a level set by
-	// hand in the agent's own file both land at the model's highest while
-	// it is on — so it is a fork setting, off by default. The Agents page
-	// has a switch for it, and a save that changes it tells the agents to
-	// write their files again (settingsapi.Apply).
+	// EffortPin is the thinking level every model an agent runs starts at,
+	// while magpie has taken the agent over, whatever the agent or the user
+	// picked: a level of catalog.EffortRank other than none, which every
+	// model takes at the nearest level it has (agent.pinnedEffort, a tie
+	// going up); "highest" for each model's own strongest level; "" for each
+	// agent's pick to stand (agent.effortPinned). The write paths are the
+	// takeover ones alone — a model picked on the Agents page and a level set
+	// by hand in the agent's own file both land at the pin's level while it
+	// is on — so it is a fork setting, off by default. The Agents page has a
+	// switch for it with the level beside it, and a save that changes it
+	// tells the agents to write their files again (settingsapi.Apply).
 	EffortPin string `json:"effortPin,omitempty"`
 	// OrderedModels is the order an agent's lists put its models in, by
 	// agent id and then entry id, as the user dragged them on the Agents
@@ -1919,8 +1921,8 @@ const (
 	SearchFirstAPI   = "api"
 )
 
-// EffortPin's one value beside "": every model an agent runs starts at its
-// own highest thinking level while magpie has taken the agent over.
+// EffortPinHighest is EffortPin's value for each model's own strongest
+// level; any other level of catalog.EffortRank but none pins that level.
 const EffortPinHighest = "highest"
 
 // DefaultTextSize is the text size of settings that have never had one
@@ -3218,8 +3220,8 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return fmt.Errorf("web search must go first to %q or %q, not %q", SearchFirstModel, SearchFirstAPI, s.SearchFirst)
 	}
 	s.EffortPin = strings.ToLower(strings.TrimSpace(s.EffortPin))
-	if s.EffortPin != "" && s.EffortPin != EffortPinHighest {
-		return fmt.Errorf("an agent's thinking effort is pinned to %q or empty for each agent's own pick, not %q", EffortPinHighest, s.EffortPin)
+	if s.EffortPin != "" && s.EffortPin != EffortPinHighest && (s.EffortPin == "none" || !slices.Contains(catalog.EffortRank, s.EffortPin)) {
+		return fmt.Errorf("an agent's thinking effort is pinned to a level such as %s, %q for each model's strongest, or empty for each agent's own pick, not %q", strings.Join(catalog.EffortRank[1:], ", "), EffortPinHighest, s.EffortPin)
 	}
 	s.ImageGen = strings.TrimSpace(s.ImageGen)
 	if s.ImageGen != "" && s.ImageGen != "off" && !strings.Contains(s.ImageGen, "/") {
