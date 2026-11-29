@@ -191,17 +191,33 @@ func TestKimiSubagentEffortNoPoolWritesNothing(t *testing.T) {
 	}
 }
 
-// With the pin on the subagents are at their ceiling as a model is: the
-// highest level every model of the pool takes, whatever the pick says.
-func TestKimiSubagentEffortPinOnTakesThePoolsCeiling(t *testing.T) {
+// With the pin on the subagents' own key says nothing: each pool model's
+// table is at the pin's level's nearest the model has, and a subagent with
+// no section value runs on its own table's default (measured on Kimi Code
+// 2.8.1). A value for the whole pool could only pull the models off their
+// nearest, so magpie writes none, and takes its own earlier one out.
+func TestKimiSubagentEffortPinOnLeavesTheSectionSilent(t *testing.T) {
 	home, path := kimiPoolHome(t)
 	a := kimiPooled(t, home, "magpie/think/wide", "magpie/think/deep")
+	// the pick is written into the section first, as the pin-off rule does
+	if err := a.Apply("effort", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if got := kimiSecEffort(t, path); got != "high" {
+		t.Fatalf("before the pin: the subagents' level %q, want the pick's high", got)
+	}
 	pinOn(t)
 	if err := a.Apply("effort", "low"); err != nil {
 		t.Fatal(err)
 	}
-	if got := kimiSecEffort(t, path); got != "high" {
-		t.Fatalf("the subagents' level: %q, want the pool's ceiling high", got)
+	if got := kimiSecEffort(t, path); got != "" {
+		t.Fatalf("the pin on: the section holds %q, want nothing, so each subagent runs on its own table's default", got)
+	}
+	// under "highest" each table is at its own strongest: deep's max, wide's high
+	for m, want := range map[string]string{"deep": "max", "wide": "high"} {
+		if got := kimiTableEffort(t, path, "magpie/think/"+m); got != want {
+			t.Errorf("the pin on: %s's table %q, want its strongest %s", m, got, want)
+		}
 	}
 }
 
@@ -408,5 +424,28 @@ func TestKimiSubagentEffortIgnoresAnUnknownPickThePoolLists(t *testing.T) {
 	}
 	if got := kimiSecEffort(t, path); got != "high" {
 		t.Fatalf("a known pick: the subagents' level %q, want high", got)
+	}
+}
+
+// A pin at a named level reaches the subagents through their tables alone:
+// the section says nothing, and each pool model's table is at the pin's
+// level's nearest the model has. On a mixed pool that is the one way a
+// model with the level runs at it while one without runs at its upper
+// nearest, since a section value is one for the whole pool.
+func TestKimiSubagentEffortPinAtANamedLevel(t *testing.T) {
+	home, path := kimiPoolHome(t)
+	a := kimiPooled(t, home, "magpie/think/wide", "magpie/think/deep")
+	pinAt(t, "max")
+	if err := a.Apply("effort", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if got := kimiSecEffort(t, path); got != "" {
+		t.Fatalf("pin max: the section holds %q, want nothing", got)
+	}
+	// deep takes max, wide tops out at high: each at the pin's nearest
+	for m, want := range map[string]string{"deep": "max", "wide": "high"} {
+		if got := kimiTableEffort(t, path, "magpie/think/"+m); got != want {
+			t.Errorf("pin max: %s's table %q, want %s", m, got, want)
+		}
 	}
 }

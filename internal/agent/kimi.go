@@ -318,17 +318,20 @@ func kimiSubagentEffort(path string, wrote map[string]map[string]string, pick st
 }
 
 // kimiPoolEffort is the level magpie writes in [secondary_model].default_effort
-// for Kimi Code's subagents: with the pin on the pool's own ceiling, else
-// the Agents-page pick brought down to a level every model of the pool
-// takes: the pick itself where the pool takes it, else the highest level
-// the pool takes that does not exceed the pick, else the lowest the pool
-// takes. "" when there is nothing to write: no pick, a pick that names no
-// level EffortRank knows ("none" among them, which is no level) or no
-// level the pool takes. Off is no level either, and is the lowest of them:
-// the pool takes it or it gets the pool's lowest.
+// for Kimi Code's subagents: "" while the pin is on, since each pool
+// model's table is then at the pin's level's nearest the model has
+// (kimiTableDefault) and a subagent with no section value runs on its own
+// table's default, so one value for the whole pool could only pull models
+// off their nearest. Else the Agents-page pick brought down to a level
+// every model of the pool takes: the pick itself where the pool takes it,
+// else the highest level the pool takes that does not exceed the pick, else
+// the lowest the pool takes. "" when there is nothing to write: no pick, a
+// pick that names no level EffortRank knows ("none" among them, which is no
+// level) or no level the pool takes. Off is no level either, and is the
+// lowest of them: the pool takes it or it gets the pool's lowest.
 func kimiPoolEffort(pick string, levels []string) string {
 	if effortPinned() {
-		return kimiHighestEffort(levels)
+		return ""
 	}
 	if pick == "" || pick == "none" {
 		return ""
