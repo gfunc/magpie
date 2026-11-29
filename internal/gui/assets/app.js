@@ -506,6 +506,7 @@ function renderAgents() {
   homeAgentPrefRows(); // an opened row's, back in the page (ysm119)
   agentsLead(list);
   list.append(effortPinLine());
+  if (state.agents.some((a) => a.id === "kimi")) list.append(subagentLevelLine());
   self.gatewaySkewLine?.(list);
   if (!state.agents.length) {
     const e = el("div", "empty-state");
@@ -2055,6 +2056,34 @@ const effortPinLine = () => {
   l.querySelector(".ag-hint")?.before(b);
   return l;
 };
+
+// subagentLevelLine: the thinking level Kimi Code's subagents run at,
+// whatever the level picked for the lead (settings.SubagentLevel, written
+// into each pool model's own table by agent.pooledEffort). A switch and a
+// level beside it, drawn under the pin's line; both save through the
+// Settings page's own save, as the pin's do.
+const SUBAGENT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+function subagentLevelLine() {
+  const level = state.settings?.subagentLevel || "";
+  const on = level !== "";
+  const save = (v) => {
+    if (!prefs) return loadSettings().then(() => savePrefs({ ...prefsKeep(prefs), subagentLevel: v }));
+    return savePrefs({ ...prefsKeep(prefs), subagentLevel: v });
+  };
+  const l = agSwitchLine("ag-sublevel", on, t("Kimi Code's subagents think at"), on
+    ? t("Each model its subagents may run on is written at that level's nearest it has, at or above it, in Kimi Code's own file. The lead's pick stands.")
+    : t("Its subagents think at the level picked for it, brought down to the level every model it may run on takes."), async (turn) => save(turn ? "xhigh" : ""));
+  const cur = SUBAGENT_LEVELS.includes(level) ? level : "xhigh";
+  const b = el("button", "field ag-pick ag-sublevel-level");
+  b.type = "button";
+  b.dataset.key = "subagentLevel";
+  b.append(el("span", "v", t(cur)), el("span", "chev", svg(CHEV, 11, 1.7)));
+  b.title = t("The level its subagents think at: a model takes it at the nearest level it has, at or above it");
+  b.setAttribute("aria-label", b.title);
+  b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "subagentLevel", label: "subagents' level", value: cur, options: SUBAGENT_LEVELS.map((v) => ({ value: v, label: t(v) })), onPick: async (v) => { await save(v); renderAgents(); } }, b, ev);
+  l.querySelector(".ag-hint")?.before(b);
+  return l;
+}
 
 // daemonRestart: the button that restarts Codex's background app-server
 // left on the old list, then shows the row as it is after
