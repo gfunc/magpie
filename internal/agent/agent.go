@@ -43,6 +43,9 @@ type Option struct {
 	// WorkBuddy's x0.03), when its vendor lists them
 	Rate    float64 `json:"rate,omitempty"`
 	RateWas float64 `json:"rateWas,omitempty"`
+	// Tag is the model's own few words from its plugin (provider.Entry's),
+	// drawn beside its load badge
+	Tag string `json:"tag,omitempty"`
 	// Context is the tokens the model takes, when known; the picker marks
 	// the large ones
 	Context int `json:"context,omitempty"`
@@ -122,6 +125,11 @@ type Field struct {
 	// leave it as it is, and a profile neither keeps nor writes it. A
 	// value the user then sets in the agent itself stays theirs.
 	Own bool
+	// Rewire, when set, is how a pick of the user's (the Agents page, the
+	// CLI, the TUI) changes the field, in place of Set: Codex's "applies
+	// to" moves a connected Codex from one wiring to the other, where Set
+	// alone only says which one the next connect takes.
+	Rewire func(string) error
 }
 
 // Agent is one supported coding agent.
