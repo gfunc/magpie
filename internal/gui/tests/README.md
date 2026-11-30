@@ -3089,31 +3089,34 @@ node --test internal/gui/tests/routing-balances.test.cjs
 
 ## The effort pin's switch on the Agents page
 
-`effort-pin-switch.test.cjs` checks the switch above the agent list that
-writes every model's own effort at one level, in every agent magpie has
-taken over: the model's own strongest or a level picked beside the switch,
-which each model takes at the nearest level it has. It shows the setting as
-it is, says what magpie writes, saves through the Settings page's own save
-so nothing else changes and no route is added, and a level picked turns the
-pin on without the switch beside it moving. The Settings page was never
-opened. English and Chinese, 1100 and 640 wide, Chromium and WebKit; the
-API is faked.
+`effort-pin-switch.test.cjs` checks the switch that writes every model's
+own effort at one level, in every agent magpie has taken over: the model's
+own strongest or a level picked beside the switch, which each model takes
+at the nearest level it has. The switch is drawn in Kimi Code's opened row
+alone; no other agent's row shows it, and a closed row has none. It shows
+the setting as it is, says what magpie writes, saves through the Settings
+page's own save so nothing else changes and no route is added, and a level
+picked turns the pin on without the switch beside it moving. The Settings
+page was never opened. English and Chinese, 1100 and 640 wide, Chromium
+and WebKit; the API is faked.
 
 ```sh
 node --test internal/gui/tests/effort-pin-switch.test.cjs
 ```
 
-`subagent-level.test.cjs` checks the line under the effort pin's that sets
-the thinking level Kimi Code's subagents run at, whatever the level picked
-for the lead. The line is drawn only where Kimi Code is listed, and sits
-under the pin's. Off, its hint says the subagents follow the lead's pick.
-On, the save carries `subagentLevel` and nothing else. The level beside the
+`subagent-level.test.cjs` checks the line that sets the thinking level
+Kimi Code's subagents run at, whatever the level picked for the lead. The
+line is drawn in Kimi Code's opened row, under the effort pin's line in
+the same row, and no other agent's row shows either line, opened or
+closed. Off, its hint says the subagents follow the lead's pick. On, the
+save carries `subagentLevel` and nothing else. The level beside the
 switch is a list of every level in the page's words, not a native select,
 and a pick there is saved as the level and keeps the line on. The Settings
-page was never opened. English and Chinese, 1100 and 640 wide, Chromium and
-WebKit; the API is faked. Without the line the four cases that look for it
-fail, and the case that looks for its absence where Kimi Code is not listed
-passes.
+page was never opened. English and Chinese, 1100 and 640 wide, Chromium
+and WebKit; the API is faked. With the two lines drawn above the agent list
+again, all nine cases fail: the eight that open Kimi Code's row for the
+line, and the one that looks for its absence in Codex's row, closed and
+opened, which finds the pin there instead.
 
 ```sh
 node --test internal/gui/tests/subagent-level.test.cjs

@@ -505,8 +505,6 @@ function renderAgents() {
   list.replaceChildren();
   homeAgentPrefRows(); // an opened row's, back in the page (ysm119)
   agentsLead(list);
-  list.append(effortPinLine());
-  if (state.agents.some((a) => a.id === "kimi")) list.append(subagentLevelLine());
   self.gatewaySkewLine?.(list);
   if (!state.agents.length) {
     const e = el("div", "empty-state");
@@ -2350,6 +2348,7 @@ function connectPanel(a, { fields, fieldBtn }) {
   // Kimi Code's subagents ([secondary_model]; XiaoLing_Arisa on X): their
   // line, drawn by kimisub.js, which Details imports before it first opens
   // (a row drawn open from the start imports it here)
+  if (a.id === "kimi") { kv(t("Every model"), effortPinLine()); kv(t("Thinking"), subagentLevelLine()); }
   if (subLine(a)) { const v = kv(t("Subagents")), d = () => v.append(kimiSubLine(a, line, fieldBtn)); window.kimiSubLine ? d() : import("./kimisub.js").then(d, () => {}); }
   // which of magpie's models it lists, by whose they are
   if (a.models) {

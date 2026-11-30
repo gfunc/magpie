@@ -4,15 +4,18 @@
 // [secondary_model].default_effort is one value for the whole pool and it
 // refuses a value a model of the pool can't take, so a pool of mixed models
 // stops at the level they share. This level is written into each pool
-// model's own table instead. The line sits beside the effort pin's, only
-// where Kimi Code is, and saves through the Settings page's own save. In
-// English and Chinese, wide and narrow.
+// model's own table instead. The line sits in Kimi Code's opened row under
+// the effort pin's, in no other agent's row, and saves through the Settings
+// page's own save. In English and Chinese, wide and narrow.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const line = "#agents > .ag-sublevel";
+const row = '.row.agent[data-id="kimi"]';
+const panel = `${row} .ag-exp`;
+const line = `${panel} .ag-sublevel`;
+const pin = `${panel} .ag-pin`;
 const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 function fixture(lang, agents) {
@@ -71,7 +74,7 @@ const W = {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     for (const width of [1100, 640]) {
-      test(`${engine} ${lang} ${width}px: the subagent level, beside the effort pin, only for Kimi Code`, async (t) => {
+      test(`${engine} ${lang} ${width}px: the subagent level, in Kimi Code's opened row under the effort pin`, async (t) => {
         const w = W[lang];
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
         const page = await browser.newPage({ viewport: { width, height: 700 } });
@@ -83,12 +86,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.route("**/*", fx.serve);
         t.after(() => browser.close());
         await page.goto("http://magpie.test/");
+        // closed, no row has the line: it is drawn in Kimi Code's opened row
+        assert.equal(await page.locator(".ag-sublevel").count(), 0);
+        await page.locator(row).waitFor();
+        await page.locator(`${row} .ag-link`).click();
+        await page.locator(panel).waitFor();
         const sw = page.locator(`${line} .lib-switch`);
         await sw.waitFor();
-        const pin = await page.locator("#agents > .ag-pin").boundingBox();
+        const pinBox = await page.locator(pin).boundingBox();
         const box = await page.locator(line).boundingBox();
         assert.ok(box.width <= width && box.height > 0, JSON.stringify(box));
-        assert.ok(box.y > pin.y, "the subagent level sits under the pin");
+        assert.ok(box.y > pinBox.y, "the subagent level sits under the pin");
+        // in Kimi Code's opened row alone
+        assert.equal(await page.locator(".ag-sublevel").count(), 1);
+        assert.equal(await page.locator(`${panel} .ag-sublevel`).count(), 1);
         assert.equal(await page.locator(`${line} .ag-sublevel-say`).textContent(), w.say);
         assert.equal(await sw.getAttribute("aria-checked"), "false");
         assert.equal(await page.locator(`${line} .ag-hint`).textContent(), w.off);
@@ -110,7 +121,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const items = await page.locator("#pop #list li").allTextContents();
         assert.equal(items.length, levels.length, JSON.stringify(items));
         await page.locator("#pop #list li", { hasText: lang === "en" ? "max" : "最高" }).first().click();
-        await page.waitForFunction(() => document.querySelector("#agents > .ag-sublevel .ag-sublevel-level .v")?.textContent !== (document.documentElement.lang === "en" ? "xhigh" : "很高"));
+        await page.waitForFunction((sel) => document.querySelector(sel)?.textContent !== (document.documentElement.lang === "en" ? "xhigh" : "很高"), `${line} .ag-sublevel-level .v`);
         assert.equal(fx.posts.at(-1).subagentLevel, "max");
         for (const [k, v] of Object.entries(was)) assert.equal(fx.posts.at(-1)[k], v, `${k} changed`);
         assert.ok((await page.locator(`${line} .lib-switch`).getAttribute("aria-checked")) === "true", "a level picked turned it off");
@@ -130,19 +141,31 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
 // Where Kimi Code is not, there is no such line: the setting is Kimi
 // Code's, and Codex's or Claude Code's subagents have no pool of their own.
+// Nor is the effort pin's: both lines live in Kimi Code's opened row alone,
+// so another agent's row shows neither, closed or opened.
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium"])) {
-  test(`${engine}: no subagent level without Kimi Code`, async (t) => {
+  test(`${engine}: no pin and no subagent level without Kimi Code`, async (t) => {
     const browser = await chromium.launch({ channel: "chromium" });
     const page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
     page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(60000);
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const fx = fixture("en", ["codex"]);
     await page.route("**/*", fx.serve);
     t.after(() => browser.close());
     await page.goto("http://magpie.test/");
-    await page.locator("#agents > .ag-pin").waitFor();
-    assert.equal(await page.locator(line).count(), 0, "a subagent level for an agent that has none");
+    const codex = '.row.agent[data-id="codex"]';
+    await page.locator(codex).waitFor();
+    // with every row closed, neither line is anywhere in the document
+    assert.equal(await page.locator(".ag-pin").count(), 0, "an effort pin above the list");
+    assert.equal(await page.locator(".ag-sublevel").count(), 0, "a subagent level for an agent that has none");
+    // and Codex's opened row shows neither
+    await page.locator(`${codex} .ag-link`).click();
+    await page.locator(`${codex} .ag-exp`).waitFor();
+    await page.locator(`${codex} .ag-exp .ag-k`).first().waitFor();
+    assert.equal(await page.locator(".ag-pin").count(), 0, "an effort pin in Codex's opened row");
+    assert.equal(await page.locator(".ag-sublevel").count(), 0, "a subagent level in Codex's opened row");
     assert.deepEqual(errors, []);
   });
 }

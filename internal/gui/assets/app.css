@@ -5704,8 +5704,6 @@ body.window .row + .row.agent.conn > .who { min-height: 41px; } /* the line abov
 /* Claude Desktop's "largest window only" switch (#1272): its words beside it, the hint after them */
 .ag-longest, .ag-isolated, .ag-iso-claude, .ag-pin { cursor: pointer; }
 .ag-longest-say, .ag-isolated-say, .ag-iso-claude-say, .ag-pin-say { color: var(--fg-2); }
-/* the effort pin's switch, above the agent list: the lead's own margin */
-#agents > .ag-pin { margin: 0 2px 12px; }
 /* every fold advFold makes (Advanced, an editor's More endpoints) is a
    macOS disclosure on a line of its own above what it folds: a block,
    whatever else its classes meet (billion-context's took the toolbar's

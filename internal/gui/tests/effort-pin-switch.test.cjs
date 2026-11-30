@@ -1,10 +1,10 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // The effort pin: every model's own effort is written at its highest
 // level, in every agent magpie has taken over. Its switch is on the Agents
-// page, above the agent list: it shows the setting as it is, says which
-// rule is in force, and saves through the Settings page's own save, so
-// nothing else changes. The Settings page was never opened. In English and
-// Chinese, wide and narrow.
+// page, in Kimi Code's opened row and no other's: it shows the setting as
+// it is, says which rule is in force, and saves through the Settings
+// page's own save, so nothing else changes. The Settings page was never
+// opened. In English and Chinese, wide and narrow.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -18,7 +18,7 @@ function fixture(lang) {
   const posts = [];
   const state = () => ({
     agents: [{
-      id: "kimi-code", name: "Kimi Code", path: "/test/.kimi-code/config.toml", icon: "kimi", wired: true,
+      id: "kimi", name: "Kimi Code", path: "/test/.kimi-code/config.toml", icon: "kimi", wired: true,
       fields: [{ key: "provider", label: "provider", value: "magpie", options: [{ value: "magpie", label: "magpie", icon: "magpie" }] }],
       models: { shown: 1, listed: 1, by: [{ name: "K3.1 Pro", icon: "kimi", n: 1 }], names: ["K3.1 Pro"] },
     }],
@@ -67,7 +67,9 @@ const W = {
     xhigh: "很高",
   },
 };
-const line = "#agents > .ag-pin";
+const row = '.row.agent[data-id="kimi"]';
+const panel = `${row} .ag-exp`;
+const line = `${panel} .ag-pin`;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
@@ -84,10 +86,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.route("**/*", fx.serve);
         t.after(() => browser.close());
         await page.goto("http://magpie.test/");
+        // closed, the row has no pin: it is drawn in the opened row alone
+        assert.equal(await page.locator(".ag-pin").count(), 0);
+        await page.locator(row).waitFor();
+        await page.locator(`${row} .ag-link`).click();
+        await page.locator(panel).waitFor();
         const sw = page.locator(`${line} .lib-switch`);
         await sw.waitFor();
-        // the line is above the agent list, and says what the switch is for
+        // the line is in Kimi Code's opened row, nowhere else, and says
+        // what the switch is for
         assert.equal(await page.locator(`${line} .ag-pin-say`).textContent(), w.say);
+        assert.equal(await page.locator(".ag-pin").count(), 1);
+        assert.equal(await page.locator(`${panel} .ag-pin`).count(), 1);
         const box = await page.locator(line).boundingBox();
         assert.ok(box.width <= width && box.height > 0, JSON.stringify(box));
         // the setting is off, and the hint says which rule is in force
@@ -142,6 +152,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.route("**/*", fx.serve);
       t.after(() => browser.close());
       await page.goto("http://magpie.test/");
+      await page.locator(row).waitFor();
+      await page.locator(`${row} .ag-link`).click();
+      await page.locator(panel).waitFor();
       const sw = page.locator(`${line} .lib-switch`);
       const btn = page.locator(`${line} .ag-pin-level`);
       await btn.waitFor();
