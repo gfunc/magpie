@@ -1543,7 +1543,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 		q.Stream = true
 		res, actual, err := s.forwardTranslated(ctx, p, to, &q, model, in)
 		if err != nil {
-			return nil, 502, p.Name + ": " + err.Error()
+			return nil, 502, nameOnce(p, err.Error())
 		}
 		if res.StatusCode >= 400 {
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -1551,7 +1551,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 			if first {
 				keepRetry(reply, res.Header, b)
 			}
-			return nil, res.StatusCode, p.Name + ": " + provider.APIError(b, res.Status)
+			return nil, res.StatusCode, providerError(p, res.Status, b)
 		}
 		first = false
 		to = actual
@@ -1616,7 +1616,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 			})
 			stopKeep()
 			if err != nil && failed == nil && ctx.Err() == nil {
-				send(Event{Kind: KError, Text: p.Name + ": " + err.Error()})
+				send(Event{Kind: KError, Text: nameOnce(p, err.Error())})
 			}
 		}()
 		return events, 0, ""

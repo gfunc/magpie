@@ -375,6 +375,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		kimi(home),
 		qwen(home),
 		muse(cfg),
+		oi(cfg),
 		empryo(home),
 		nanobot(home),
 		miniq(home),

@@ -353,16 +353,7 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 			format: jsonFormat{ms: true},
 		}, ""
 	case "cursor":
-		return &hookSpec{
-			path: filepath.Join(home(), ".cursor", "hooks.json"),
-			events: map[string]string{"turn-end": "stop", "after-tool": "postToolUse", "before-tool": "preToolUse",
-				"prompt": "beforeSubmitPrompt", "session-start": "sessionStart"},
-			native: []string{"beforeShellExecution", "afterShellExecution", "beforeMCPExecution", "afterMCPExecution", "beforeReadFile",
-				"afterFileEdit", "beforeSubmitPrompt", "stop", "afterAgentResponse", "afterAgentThought", "sessionStart", "sessionEnd",
-				"preToolUse", "postToolUse", "postToolUseFailure", "subagentStart", "subagentStop", "preCompact"},
-			tools:  map[string]string{"shell": "Shell", "edit": "Write"},
-			format: jsonFormat{flat: true},
-		}, ""
+		return cursorHookSpec(filepath.Join(home(), ".cursor", "hooks.json")), ""
 	case "grok":
 		// Grok Build: [[hooks.<Event>]] tables in ~/.grok/config.toml
 		return grokHookSpec(filepath.Join(grokDir(), "config.toml")), ""
@@ -376,6 +367,19 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 		return kimiHookSpec(t)
 	}
 	return nil, fmt.Sprintf("%s has no hooks magpie can write", t.Agent.Name)
+}
+
+func cursorHookSpec(path string) *hookSpec {
+	return &hookSpec{
+		path: path,
+		events: map[string]string{"turn-end": "stop", "after-tool": "postToolUse", "before-tool": "preToolUse",
+			"prompt": "beforeSubmitPrompt", "session-start": "sessionStart"},
+		native: []string{"beforeShellExecution", "afterShellExecution", "beforeMCPExecution", "afterMCPExecution", "beforeReadFile",
+			"afterFileEdit", "beforeSubmitPrompt", "stop", "afterAgentResponse", "afterAgentThought", "sessionStart", "sessionEnd",
+			"preToolUse", "postToolUse", "postToolUseFailure", "subagentStart", "subagentStop", "preCompact"},
+		tools:  map[string]string{"shell": "Shell", "edit": "Write"},
+		format: jsonFormat{flat: true},
+	}
 }
 
 // kimiHookSpec is how Kimi Code keeps hooks: [[hooks]] array tables in its
