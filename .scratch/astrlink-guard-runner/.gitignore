@@ -1,0 +1,4 @@
+# model weights are re-downloaded and sha256-verified by run.sh; never committed
+model/
+runner.bin
+logs/

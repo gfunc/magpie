@@ -1,0 +1,27 @@
+{
+  "revision": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+  "base_url": "https://huggingface.co/QuantumNous/astrlink-guard/resolve/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/int8/",
+  "files": null,
+  "threshold": 0.8,
+  "floor": 0.5,
+  "load_ms": 0,
+  "backend_via": null,
+  "backend_device": null,
+  "backend_err": "model unavailable (simulated): guard.Load not called, every Find returned no spans",
+  "go_version": "go1.27.3",
+  "go_arch": "amd64",
+  "go_os": "linux",
+  "n_cpu": 32,
+  "guard_cores": 4,
+  "offline_simulated": true,
+  "latency_measured": false,
+  "latency_samples": 0,
+  "host": {
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+    "n_cpu": 32,
+    "gomaxprocs": 32,
+    "loadavg_at_start": "25.26 23.58 20.69 16/19285 1048839",
+    "mem_available_at_start": "31970628 kB"
+  },
+  "magpie_commit": "7e69c78ef39d53ccbeab9e6588ecabb14e8edd32"
+}

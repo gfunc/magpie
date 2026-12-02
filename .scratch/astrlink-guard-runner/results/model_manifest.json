@@ -1,0 +1,46 @@
+{
+  "revision": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+  "base_url": "https://huggingface.co/QuantumNous/astrlink-guard/resolve/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/int8/",
+  "files": [
+    {
+      "name": "model_int8.onnx",
+      "size": 330781,
+      "sha256": "0a070d3113615e33ba3b84d6bd486f663a377c04c4b056e7381732179f51832a",
+      "verified": true
+    },
+    {
+      "name": "model_int8.onnx_data",
+      "size": 37124608,
+      "sha256": "0ba34216ceead01e0ae2dfd8e46d52b67e7aee80b04f722d9b758613a91c0067",
+      "verified": true
+    },
+    {
+      "name": "tokenizer.json",
+      "size": 1502881,
+      "sha256": "0cf3b235ef125658015a6c8026a5fe6f28088bf825101a990ec18a10200feef4",
+      "verified": true
+    }
+  ],
+  "threshold": 0.8,
+  "floor": 0.5,
+  "load_ms": 140.36,
+  "backend_via": null,
+  "backend_device": "CPU",
+  "backend_err": null,
+  "go_version": "go1.27.3",
+  "go_arch": "amd64",
+  "go_os": "linux",
+  "n_cpu": 32,
+  "guard_cores": 4,
+  "offline_simulated": false,
+  "latency_measured": true,
+  "latency_samples": 90,
+  "host": {
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+    "n_cpu": 32,
+    "gomaxprocs": 32,
+    "loadavg_at_start": "21.30 22.46 20.54 21/19303 1081027",
+    "mem_available_at_start": "31411964 kB"
+  },
+  "magpie_commit": "7e69c78ef39d53ccbeab9e6588ecabb14e8edd32"
+}
