@@ -571,6 +571,11 @@ func kimiIn(at place) *Agent {
 	get := func() string { v, _ := edit.GetTOMLTop(path, "default_model"); return v }
 	providerTable := "providers." + magpieID
 	writeMagpie := func() error {
+		// magpie's tables a magpie before 0.1.5239 left after another
+		// tool's block at the end (moshi-hook's), before it, once
+		if err := edit.LiftTOMLTables(path, []string{providerTable, kimiSecondary, kimiSecondary + ".models"}, []string{kimiModelTable}); err != nil {
+			return err
+		}
 		// what magpie wrote in the tables last: the magpie tables and
 		// the sign-in's own, each re-derived from the file and this
 		// record

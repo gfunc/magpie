@@ -208,7 +208,7 @@ func adoptable(id string, sp *hookSpec, ev string, e json.RawMessage, matcher, c
 		if h.check() != nil || !hookTakes(&h, id) {
 			continue
 		}
-		entry, _ := sp.entry(&h, ev)
+		entry, _ := sp.entryChecked(&h, ev)
 		if canonical(entry) == want {
 			return &h
 		}

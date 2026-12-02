@@ -14,7 +14,7 @@ import (
 // picks is TestPluginHookEnvPerShell's to pin.
 func TestHookFormatClaudePluginBundle(t *testing.T) {
 	sp := claudeHookSpec(filepath.Join(t.TempDir(), "settings.json"))
-	raw, err := sp.entry(&Hook{Name: "x", Bundle: "it's", Event: "turn-end", Command: "run"}, "Stop")
+	raw, err := sp.entryChecked(&Hook{Name: "x", Bundle: "it's", Event: "turn-end", Command: "run"}, "Stop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestHookFormatClaudePluginBundle(t *testing.T) {
 		t.Errorf("a plugin's hook doesn't set the plugin's variables: %s", raw)
 	}
 	// a hook of the user's own is as they wrote it
-	raw, err = sp.entry(&Hook{Name: "x", Event: "turn-end", Command: "run"}, "Stop")
+	raw, err = sp.entryChecked(&Hook{Name: "x", Event: "turn-end", Command: "run"}, "Stop")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,16 @@ func TestHooksGoldenBytes(t *testing.T) {
 // goldenSeed is the user's own hooks file before magpie writes into it:
 // their settings, their comments, and hooks of their own.
 var goldenSeed = map[string]string{
+	"zcode": `{
+  "mcp": {"servers": {}},
+  "hooks": {
+    "enabled": true,
+    "events": {
+      "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}],
+      "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-log"}]}]
+    }
+  }
+}`,
 	"claude": `{
   // my own settings
   "model": "opus",
@@ -155,6 +165,8 @@ func goldenRun(t *testing.T, id string) goldenFile {
 		row = filepath.Join(h, ".dsh", "profiles", "web", "cordis.patch.yml")
 	case "kimi":
 		file = filepath.Join(h, ".kimi-code", "config.toml")
+	case "zcode":
+		file = filepath.Join(h, ".zcode", "cli", "config.json")
 	default:
 		// an agent the engine serves that this script doesn't know: its
 		// file would never be read, and an empty golden would pass
@@ -230,6 +242,14 @@ func goldenRun(t *testing.T, id string) goldenFile {
 // agent's file holds it. A JSON agent's is the entry alone, with the
 // indent magpie gives a list it writes into.
 var goldenAfter = map[string]string{
+	"zcode": `      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "say after"
+          }
+        ]
+      }`,
 	"claude": `      {
         "hooks": [
           {
@@ -302,7 +322,11 @@ func goldenAfterMine(t *testing.T, id, s, anchor string) string {
 	if i < 0 {
 		t.Fatalf("magpie's entry %q isn't in the file to add one after:\n%s", anchor, s)
 	}
-	const close = "\n    ]"
+	close := "\n    ]"
+	if id == "zcode" {
+		// ZCode's lists sit one level deeper, under hooks.events
+		close = "\n      ]"
+	}
 	j := strings.Index(s[i:], close)
 	if j < 0 {
 		t.Fatalf("no list closes after %q:\n%s", anchor, s)

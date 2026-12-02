@@ -72,10 +72,17 @@ type jsonFormat struct {
 	ms   bool   // Gemini: timeouts in milliseconds
 	flat bool   // Cursor: an entry is the command itself, not a group of them
 	root string // the object the lists are in: "" for "hooks", "magpie" for Antigravity
+	// lists is where the events' lists are when it isn't the root itself:
+	// "hooks.events" in ZCode's cli/config.json, which keeps Claude Code's
+	// group shape (a path only, unlike root, which is Antigravity's shape)
+	lists string
 }
 
 // rootKey is the object in the file the events' lists are in.
 func (f jsonFormat) rootKey() string {
+	if f.lists != "" {
+		return f.lists
+	}
 	if f.root != "" {
 		return f.root
 	}

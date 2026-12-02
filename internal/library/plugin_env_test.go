@@ -307,7 +307,7 @@ func TestPluginHookEnvPerShell(t *testing.T) {
 			t.Errorf("%s (git bash %q):\n got %s [%s]\nwant %s [%s]", c.os, c.bash, got, shell, c.want, c.shell)
 		}
 		entry := func(h *Hook) string {
-			raw, err := claudeHookSpec(filepath.Join(t.TempDir(), "s.json")).entry(h, "Stop")
+			raw, err := claudeHookSpec(filepath.Join(t.TempDir(), "s.json")).entryChecked(h, "Stop")
 			if err != nil {
 				t.Fatalf("%s entry: %v", c.os, err)
 			}
