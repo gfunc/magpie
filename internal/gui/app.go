@@ -20,7 +20,6 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
-	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/ccswitchlink"
@@ -126,6 +125,8 @@ type host struct {
 	mainMake    pendingMain
 	makingPanel bool
 	remoteMake  pendingRemote
+	// panelUsedOnce writes panelUsed once a run (usedPanel)
+	panelUsedOnce sync.Once
 	// the main window placed as it was last left (placeMain), and so shown
 	placed atomic.Pointer[application.WebviewWindow]
 
@@ -476,26 +477,7 @@ func Run(version string, showMain bool, link string) error {
 			if handedOver.Load() {
 				return
 			}
-			if served.Load() != nil {
-				ended, err := agent.EndCodexFailover()
-				if err != nil {
-					log.Println("codex failover:", err)
-				}
-				// the threads Codex has open keep the gateway's address
-				// they began with: a relay serves them there on Codex's
-				// own sign-in once the gateway has let go (codexrelay;
-				// idkatbro on X: 503 "Unknown error" till magpie reopened)
-				if ended {
-					if err := agent.RelayOpenCodex(); err != nil {
-						log.Println("codex relay:", err)
-					}
-				}
-			}
-			// the compactions magpie made in Codex's threads written as
-			// Codex's own, for the threads no Codex has open: with magpie
-			// gone they still go on (LukeMa on X)
-			agent.PortCodexRollouts(3 * time.Second)
-			restoreAgentsOnQuit()
+			finishAgentRoutesOnQuit()
 			updates.install(false)
 		},
 		// Wails exits on some webview errors; say why before it does.
@@ -545,6 +527,10 @@ func Run(version string, showMain bool, link string) error {
 	// now, as the made-again path hasn't been run in a real window there.
 	if !panelOnFirstOpen(runtime.GOOS) {
 		h.panel = h.makePanel()
+	} else {
+		// unless it is opened here: then it is made a moment after start,
+		// so the first click finds its page drawn, not loading (panelAhead)
+		h.makePanelAhead(panelAheadAfter)
 	}
 	// So is its main window, when magpie starts without it (at login,
 	// `magpie tray`, or for the panel): it is made by openMain when first
@@ -679,9 +665,13 @@ func Run(version string, showMain bool, link string) error {
 		h.tray.SetIcon(icon)
 	}
 	if runtime.GOOS == "linux" {
+		// every size of the bird, each hinted for it, once the tray is up
+		go keepTrayBirds(h.tray)
 		go watchTrayScheme(func(light bool) {
-			icon, _ := trayIconFor("linux", light)
-			h.tray.SetIcon(icon)
+			if !setTrayBirds(h.tray, light) {
+				icon, _ := trayIconFor("linux", light)
+				h.tray.SetIcon(icon)
+			}
 		})
 	}
 	h.tray.SetMenu(menu)
@@ -1093,6 +1083,7 @@ func (h *host) togglePanelNow() {
 			hideWebview(h.panel)
 			return
 		}
+		h.usedPanel() // made ahead from the next start on (panelAhead)
 		h.placeByIcon(h.panel)
 		showWebview(h.panel).Focus()
 		h.tellPanelSide()

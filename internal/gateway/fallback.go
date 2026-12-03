@@ -71,6 +71,12 @@ type candidate struct {
 	rank int
 	// capped is set on an account left out as held at its usage cap
 	capped *capHold
+	// letPast is set on an account a reset was just spent for
+	// (autoReset): let in past its usage cap on purpose, so not held
+	// there as it is tried though a reading still says it is at it.
+	// Another account at its cap as its try begins came to it after it
+	// was planned, and is held (#6958)
+	letPast bool
 	// pastCap is set on one at or past the usage cap set on it, which
 	// holds no request that passes the caps (provider.Provider.CapsPassed)
 	pastCap bool
@@ -1404,7 +1410,7 @@ func barredError(model string, ws []Weighed) string {
 			names = append(names, w.Name)
 		}
 	}
-	return fmt.Sprintf("model %q is set not to be served by any account or key of %s: each one's own list of models leaves it out. Add it to an account's models in magpie (Providers → the account's Models), or pick another model", model, strings.Join(names, ", "))
+	return fmt.Sprintf("model %q is set not to be served by any account or key of %s: each one's own list of models leaves it out. To let one serve it, in magpie's Providers click the model count on that account's or key's row (such as “2 models”), tick the model and Save, or choose All models; or pick another model", model, strings.Join(names, ", "))
 }
 
 // asideOf is how the trace tells the keys made for another protocol than
@@ -2142,7 +2148,7 @@ func regionNote(model string, status int, body []byte) string {
 	if googleRegionWords.Match(words) {
 		who = "Google"
 	}
-	return fmt.Sprintf("%s doesn't serve %s to requests from the region this one left from: a regional restriction on the model, not on the account, so no account rests for it and the provider's other models may still answer. Use another provider for %s, or give the provider a proxy in a region %s serves (its Proxy setting)", who, model, model, who)
+	return fmt.Sprintf("%s doesn't serve %s to requests from the region this one left from: a regional restriction on the model, not on the account, so no account rests for it and the provider's other models may still answer. Use another provider for %s, or give it a proxy in a region %s serves: the model alone (right-click it in the provider's editor, Proxy) or the whole provider (its Proxy setting)", who, model, model, who)
 }
 
 // explained is p's words for a failed reply b, as the agent is told them
@@ -2516,8 +2522,10 @@ func unsaidOverflows(p provider.Provider, status int) bool {
 
 // transportWords are a failure that never reached a vendor's answer, as Go,
 // Bun or Windows say it, or magpie's own words for a reply that broke off:
-// a request that met one may well fit, and is asked again.
-var transportWords = lazyre.New(`(?i)dial (tcp|udp)|connectex|wsarecv|wsasend|i/o timeout|TLS handshake timeout|context deadline exceeded|Client\.Timeout|timeout awaiting response headers|connection (was )?(reset|refused|aborted|closed)|forcibly closed|broken pipe|unexpected EOF|no such host|network is unreachable|no route to host|server closed idle connection|Unable to connect|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE`)
+// a request that met one may well fit, and is asked again. Bun 1.4.4 says
+// EPROTO for a TLS stream mangled under it, which 1.4.3 said as ECONNRESET
+// (recordWords).
+var transportWords = lazyre.New(`(?i)dial (tcp|udp)|connectex|wsarecv|wsasend|i/o timeout|TLS handshake timeout|context deadline exceeded|Client\.Timeout|timeout awaiting response headers|connection (was )?(reset|refused|aborted|closed)|forcibly closed|broken pipe|unexpected EOF|no such host|network is unreachable|no route to host|server closed idle connection|Unable to connect|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|EPROTO`)
 
 // transportFailed says an error body is a transport failure rather than a
 // vendor's answer (transportWords), or one magpie made of a reply that
@@ -3093,6 +3101,9 @@ type holdWriter struct {
 	// reply not held whole would, and a Responses reply cut short goes
 	// to the agent as it would have
 	review bool
+	// reviewCalls: held whole for the reviewer's stall check (review.go,
+	// reviewStall) tool calls and all, the step read before it goes
+	reviewCalls bool
 
 	// upstreamKeys are the headers of the vendor's reply heardUpstream put
 	// in header (#4145)
@@ -3560,7 +3571,7 @@ func (h *holdWriter) scan() {
 			break
 		}
 		h.scanned += end
-		if h.review && callBegins(rest[:end]) {
+		if h.review && !h.reviewCalls && callBegins(rest[:end]) {
 			// a tool call, which streamEvent can take for the reply's
 			// lead: no answer to review, and the rest goes as it comes
 			h.review, h.wantWhole = false, false
