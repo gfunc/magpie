@@ -4,6 +4,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"debug/buildinfo"
 	"fmt"
 	"io"
@@ -512,7 +513,7 @@ var Running = func(patterns ...string) bool {
 		return len(patterns) > 0
 	}
 	for _, pat := range patterns {
-		if err := proc.Command("pgrep", "-f", pat).Run(); err == nil {
+		if _, err := proc.Ask(context.Background(), "pgrep", "-f", pat); err == nil {
 			return true
 		}
 	}
@@ -777,7 +778,7 @@ func (a *Agent) Values() map[string]string {
 // on, as the agents' lists name it (#8645).
 func (a *Agent) Picks(f Field, cur map[string]string) []Option {
 	opts := shownLabels(f.Options(cur))
-	if !provider.OwnModelsHidden(a.ListsFor()) || !slices.ContainsFunc(opts, func(o Option) bool { return o.Ref != "" }) {
+	if !provider.OwnModelsLeftOut(a.ListsFor()) || !slices.ContainsFunc(opts, func(o Option) bool { return o.Ref != "" }) {
 		return opts
 	}
 	return slices.DeleteFunc(slices.Clone(opts), func(o Option) bool { return Own(o) && o.Value != cur[f.Key] })

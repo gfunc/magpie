@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,7 +39,7 @@ const providerUsage = `usage:
   magpie presets                          list the vendors magpie knows out of the box
   magpie provider <id>                    show one provider and its models
   magpie provider show <id>               the same
-  magpie provider add <preset> <key>      add a preset vendor   e.g. magpie provider add deepseek sk-…
+  magpie provider add <preset> <key|->    add a preset vendor   e.g. magpie provider add deepseek sk-… (- reads the key from stdin)
                                           again, it adds another (deepseek-2); k=v pairs too: id, name, header.X-Foo
   magpie provider add <name> k=v…         add a custom vendor   k: url, anthropic, responses, gemini, decide, key, models, catalog, icon, header.X-Foo, balance, balance.path, balance.method, balance.token, models.url, media.url, media.api, list, search, user-agent,
                                           access.key, access.secret (a Volcengine access key, or a Tencent Cloud SecretId and SecretKey, for its plan's windows;
@@ -100,7 +102,7 @@ const providerUsage = `usage:
                                           stream=off asks the vendor for every reply whole, for a relay
                                           whose streams hang; magpie streams it to an agent that asked
                                           for a stream; stream=on, the default, asks replies streamed
-  magpie provider key <id> <key>          change the API key
+  magpie provider key <id> <key|->        change the API key (- or --stdin reads it from stdin, out of the shell's history)
   magpie provider keys <id> [add [key…|-]]   print every key, one a line, or add keys (as words,
                                           or one a line on stdin), to carry them to another magpie
   magpie provider icon <id> <file|name>   give a custom provider a picture (PNG, JPEG, SVG…) or a built-in icon
@@ -244,8 +246,8 @@ const providerUsage = `usage:
                                     and web.run's /alpha/search: those go to it as sent, not through magpie's search)
        magpie provider add lmstudio address=http://192.168.1.5:1234
        magpie provider set lmstudio address=192.168.1.5:1234
-                                   (Ollama, LM Studio, oMLX or MLX-Serve on another port or computer: each of its
-                                    URLs moves there, keeping its path; address= alone puts it back at the default)
+                                   (Ollama, LM Studio, oMLX, MLX-Serve or llama.cpp on another port or computer: each
+                                    of its URLs moves there, keeping its path; address= alone puts it back at the default)
        magpie provider set ollama unmasked=yes
                                    (Settings' redaction leaves its requests as written, at any address: your call,
                                     so mind a relay that passes them on to a vendor; a subscription or a plugin's
@@ -606,7 +608,13 @@ func providerCmd(args []string) error {
 		}
 		to := strings.ToLower(strings.TrimSpace(p.ID))
 		p.ID = from
-		if err := provider.Save(*p); err != nil {
+		// models= is picks the user makes now, from the list as it is,
+		// though they are the ones saved before (provider.SavePicks)
+		save := provider.Save
+		if slices.ContainsFunc(rest[1:], func(kv string) bool { return strings.HasPrefix(kv, "models=") }) {
+			save = provider.SavePicks
+		}
+		if err := save(*p); err != nil {
 			return err
 		}
 		if to != from {
@@ -630,13 +638,17 @@ func providerCmd(args []string) error {
 		return nil
 	case "key":
 		if len(rest) != 2 {
-			return fmt.Errorf("magpie provider key <id> <key>")
+			return fmt.Errorf("magpie provider key <id> <key | ->")
 		}
 		p, err := provider.Find(rest[0])
 		if err != nil {
 			return err
 		}
-		p.Key = rest[1]
+		key, err := keyArg(rest[1], "magpie provider key <id> <key | ->")
+		if err != nil {
+			return err
+		}
+		p.Key = key
 		if err := provider.Save(*p); err != nil {
 			return err
 		}
@@ -905,11 +917,19 @@ func providerCmd(args []string) error {
 		}
 		ctx, cancel := context.WithTimeout(plugin.UserRefresh(context.Background()), 30*time.Second)
 		defer cancel()
+		before, had := p.ListedIDs()
 		ms, dropped, taken, err := p.RefetchTaking(ctx)
 		if err != nil {
 			return err
 		}
-		fmt.Println(green.Render("✓"), len(ms), "models from", fetchedFrom(*p))
+		// and how the list differs from the one before (chen on Discord)
+		said := []any{green.Render("✓"), len(ms), "models from", fetchedFrom(*p)}
+		if q, err := provider.Find(p.ID); err == nil {
+			if c := listChangeNote(q.ListChangeSince(before, had)); c != "" {
+				said = append(said, muted.Render("· "+c))
+			}
+		}
+		fmt.Println(said...)
 		if len(taken) > 0 {
 			fmt.Println(green.Render("+"), "newly listed, taken by its auto-include rules:", strings.Join(taken, ", "))
 		}
@@ -945,12 +965,19 @@ func addProvider(rest []string) error {
 	if pr, err := provider.FromPreset(strings.ToLower(rest[0])); err == nil {
 		p = pr
 		if len(rest) > 1 && !strings.Contains(rest[1], "=") {
-			p.Key = rest[1]
+			key, err := keyArg(rest[1], fmt.Sprintf("magpie provider add %s <key | ->", rest[0]))
+			if err != nil {
+				return err
+			}
+			p.Key = key
 			rest = rest[2:]
 		} else {
 			rest = rest[1:]
 		}
 	} else {
+		if strings.HasPrefix(rest[0], "-") {
+			return fmt.Errorf("magpie provider add <preset> <key>   or   magpie provider add <name> k=v…\n\n%s", providerUsage)
+		}
 		p = provider.Provider{Name: rest[0]}
 		rest = rest[1:]
 	}
@@ -968,6 +995,27 @@ func addProvider(rest []string) error {
 		return err
 	}
 	return announce(id)
+}
+
+// keyArg resolves a CLI key argument: "-" or "--stdin" reads one key from
+// stdin, and any other leading-"-" flag is rejected with usage.
+func keyArg(v, usage string) (string, error) {
+	if v == "-" || v == "--stdin" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+		if err != nil {
+			return "", err
+		}
+		s := strings.TrimSpace(string(b))
+		if s == "" {
+			return "", fmt.Errorf("no key came on stdin")
+		}
+		return s, nil
+	}
+	// a flag is never a key (--help, --bogus)
+	if strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("%s is a flag, not a key: nothing was changed\n\nusage: %s", v, usage)
+	}
+	return v, nil
 }
 
 // saveNew saves a provider the user just added, then asks the vendor for
@@ -2001,11 +2049,16 @@ func ago(t time.Time) string {
 }
 
 // refreshLive re-fetches the model list of every ready provider not
-// switched off; `magpie sync` calls it after the catalog download.
+// switched off; `magpie sync` calls it after the catalog download. A list
+// that changed says how, as `magpie provider <id> models` does.
 func refreshLive(ctx context.Context) {
 	var names []string
 	for _, l := range provider.RefreshLists(ctx) {
-		names = append(names, fmt.Sprintf("%s (%d)", l.ID, l.Models))
+		n := fmt.Sprint(l.Models)
+		if c := l.Change; c != nil && len(c.Added)+len(c.Removed) > 0 {
+			n += " · " + listChangeNote(c)
+		}
+		names = append(names, fmt.Sprintf("%s (%s)", l.ID, n))
 	}
 	if len(names) > 0 {
 		fmt.Println(green.Render("✓"), "model lists:", strings.Join(names, ", "))
@@ -2017,6 +2070,12 @@ func refreshLive(ctx context.Context) {
 // network by MAGPIE_ADDR (a server, a Docker image), it takes others with
 // an enabled gateway key.
 func keyNote() string {
+	// pinned to one network address, the gateway hears this machine from
+	// that address too, never from loopback, so the token printed beside
+	// this is refused here as well (#8879)
+	if u, err := url.Parse(gateway.URL()); err == nil && gateway.OnNetwork() && !net.ParseIP(u.Hostname()).IsLoopback() {
+		return "(not taken here: it listens on " + u.Hostname() + " alone, so this machine needs an enabled gateway key too — magpie gateway-key add <name>)"
+	}
 	if settings.Shared().LAN || gateway.OnNetwork() {
 		if gateway.InContainer() {
 			return "(anything works inside the container; from its host and other machines, an enabled gateway key — magpie gateway-key add <name>)"
@@ -3105,4 +3164,30 @@ func billingWord(b string) string {
 		return "plan and pay as you go"
 	}
 	return b
+}
+
+// listChangeNote is how a fetched list differs from the one before it
+// (provider.ListChange), as the app's Fetch models says it: "3 new models
+// · 1 fewer model", or "same as last time"; nothing on a first fetch.
+func listChangeNote(c *provider.ListChange) string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	switch n := len(c.Added); {
+	case n == 1:
+		parts = append(parts, "1 new model")
+	case n > 1:
+		parts = append(parts, fmt.Sprintf("%d new models", n))
+	}
+	switch n := len(c.Removed); {
+	case n == 1:
+		parts = append(parts, "1 fewer model")
+	case n > 1:
+		parts = append(parts, fmt.Sprintf("%d fewer models", n))
+	}
+	if len(parts) == 0 {
+		return "same as last time"
+	}
+	return strings.Join(parts, " · ")
 }

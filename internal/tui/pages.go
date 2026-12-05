@@ -539,11 +539,18 @@ func refetchCmd(id string) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		before, had := p.ListedIDs()
 		ms, dropped, err := p.Refetch(ctx)
 		if err != nil {
 			return flashMsg{text: p.Name + ": " + fetchNote(err)}
 		}
 		text := p.Name + ": " + modelsNote(id, len(ms))
+		// and how the list differs from the one before (chen on Discord)
+		if q, err := provider.Find(id); err == nil {
+			if c := listChangeNote(q.ListChangeSince(before, had)); c != "" {
+				text += " · " + c
+			}
+		}
 		if len(dropped) > 0 {
 			text += " · " + trf("gone from its list, so no longer picked: %s", strings.Join(dropped, ", "))
 		}
@@ -559,6 +566,32 @@ func modelsNote(id string, fetched int) string {
 		text += " · " + trf("%d for agents (↵ picks)", len(p.Exposed()))
 	}
 	return text
+}
+
+// listChangeNote is how a fetched list differs from the one before it
+// (provider.ListChange), as the app's Fetch models says it; nothing on a
+// first fetch.
+func listChangeNote(c *provider.ListChange) string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	switch n := len(c.Added); {
+	case n == 1:
+		parts = append(parts, tr("1 new model"))
+	case n > 1:
+		parts = append(parts, trf("%d new models", n))
+	}
+	switch n := len(c.Removed); {
+	case n == 1:
+		parts = append(parts, tr("1 fewer model"))
+	case n > 1:
+		parts = append(parts, trf("%d fewer models", n))
+	}
+	if len(parts) == 0 {
+		return tr("same as last time")
+	}
+	return strings.Join(parts, " · ")
 }
 
 // fetchNote is why a model list wasn't had, short enough for the status
@@ -673,7 +706,9 @@ func (m *model) openProviderModels(id string) {
 				ids = append(slices.Clone(ids), model)
 			}
 			p.Models = ids
-			if err := provider.Save(*p); err != nil {
+			// a toggle is a pick made now: the last model listed since
+			// turned off stays off (provider.SavePicks)
+			if err := provider.SavePicks(*p); err != nil {
 				return nil, err.Error(), false
 			}
 			items := modelOptions(id)
@@ -1787,6 +1822,11 @@ func quotaLines(qs []provider.SubscriptionQuota, asked, left bool, width int, no
 func quotaCell(w provider.QuotaWindow, left bool, now time.Time) string {
 	if w.Unlimited {
 		return sMuted.Render(w.Name) + " " + sText.Render(tr("Unlimited"))
+	}
+	if w.NotReadSince != nil {
+		// started again since the reading kept for it: what it holds is
+		// unknown, so no meter and no share (plugins#1923)
+		return sMuted.Render(w.Name) + " " + sFaint.Render(trf("reset %s, not read since", provider.ResetClock(*w.NotReadSince, now)))
 	}
 	used := int(math.Round(math.Max(0, math.Min(100, w.Used))))
 	n, word := used, tr("used")

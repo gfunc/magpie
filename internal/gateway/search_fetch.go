@@ -19,6 +19,7 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/budget"
+	"github.com/yetone/magpie/internal/netproxy"
 )
 
 // The web search MCP server's second tool, web_fetch (#2286, blackrion):
@@ -33,6 +34,8 @@ import (
 // the next starts. The backend is the one Settings' fetch value names while
 // it can: magpie's own downloader, a keyed DeepSeek provider's tools fetch,
 // or a keyed Remote magpie's own web_fetch, whose answer comes back as-is.
+// the next starts. A search API a plugin gives may read the page in
+// magpie's place, when the user picked it (page_reader.go).
 
 const fetchMCPTool = "web_fetch"
 
@@ -93,7 +96,7 @@ func (s *Server) fetchMCPRun(r *http.Request, a fetchArgs) (string, error) {
 	defer release()
 	// the call is the agent's MCP web_fetch, as a search through the same
 	// server is: the usage row says who called
-	ctx := context.WithValue(r.Context(), searchForKey{}, &CallFor{Agent: callerOf(r).agent, MCP: true})
+	ctx := context.WithValue(netproxy.With(r.Context(), ""), searchForKey{}, &CallFor{Agent: callerOf(r).agent, MCP: true})
 	// a fetch another magpie forwarded is read here, so two magpies that
 	// name each other's fetch service cannot loop
 	if p := chosenFetcher(); p != nil && !searchFromMagpie(ctx) {
@@ -102,7 +105,13 @@ func (s *Server) fetchMCPRun(r *http.Request, a fetchArgs) (string, error) {
 		}
 		return s.fetchByDeepSeek(ctx, *p, u, raw, a.Offset, limit)
 	}
-	return s.fetchOwn(ctx, u, a.Offset, limit)
+	// read by the reader Settings names when there is one (readPage), each
+	// row of it said to be this agent's call of web_fetch
+	title, text, final, err := s.readPage(ctx, u)
+	if err != nil {
+		return "", searchMCPError("couldn't fetch " + u.Redacted() + ": " + err.Error())
+	}
+	return fetchPart(final, title, text, a.Offset, limit), nil
 }
 
 // fetchPart is what web_fetch answers: where the page was read from, its

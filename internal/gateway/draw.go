@@ -545,6 +545,11 @@ func AutoDrawer() string {
 		}
 		// one unticked in its editor isn't Automatic's choice
 		for _, m := range OfferedDrawers(p) {
+			if m.PickedOnly {
+				// another magpie's WorkBuddy, as its own Automatic
+				// never picks one (hxy920830 on X)
+				continue
+			}
 			if drawsCodex(p) && m.ID != codexDrawer {
 				// Codex CLI draws with gpt-image-2 only; a plan may be
 				// refused the others (chatgpt.com: 403, #545)
@@ -791,7 +796,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 				fail(503, pausedError(d.Model, paused))
 				return
 			}
