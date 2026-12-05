@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/edit"
 )
 
 // A hook is kept once (Hook) and written into each agent ticked for it, in
@@ -191,7 +192,7 @@ func (grokFormat) Entry(in hookInput) (json.RawMessage, error) {
 func (grokFormat) Decode(ev string, e json.RawMessage) (decodedHook, error) {
 	blk, _ := grokBlockText(e)
 	var doc map[string]any
-	if toml.Unmarshal([]byte(blk), &doc) != nil {
+	if edit.UnmarshalTOML([]byte(blk), &doc) != nil {
 		doc = nil
 	}
 	hs, _ := doc["hooks"].(map[string]any)

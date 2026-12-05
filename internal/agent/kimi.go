@@ -21,8 +21,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	satomic "sync/atomic"
 
 	"github.com/yetone/magpie/internal/catalog"
@@ -227,7 +225,7 @@ func kimiSignInEffort(path string, wrote map[string]map[string]string) (kvs []ed
 		Models map[string]levels `toml:"models"`
 	}
 	b, err := edit.Read(path)
-	if err != nil || toml.Unmarshal(edit.TrimBOM(b), &doc) != nil {
+	if err != nil || edit.UnmarshalTOML(b, &doc) != nil {
 		return nil, nil
 	}
 	for name, m := range doc.Models {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/pelletier/go-toml/v2"
+	"github.com/yetone/magpie/internal/edit"
 )
 
 // Kimi Code keeps hooks as [[hooks]] array tables in its config.toml, one
@@ -74,7 +74,7 @@ func kimiBlock(block string) (kimiEntry, bool) {
 	var doc struct {
 		Hooks []map[string]any `toml:"hooks"`
 	}
-	if toml.Unmarshal([]byte(block), &doc) != nil || len(doc.Hooks) != 1 {
+	if edit.UnmarshalTOML([]byte(block), &doc) != nil || len(doc.Hooks) != 1 {
 		return kimiEntry{}, false
 	}
 	var e kimiEntry
