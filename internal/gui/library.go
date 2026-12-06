@@ -73,7 +73,7 @@ func subagentModels() []subagentModel {
 			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
-			m.Note = a.User
+			m.Note = e.Provider.AccountShown(a.User)
 		}
 		if m.Group {
 			m.Note = ""
@@ -1180,6 +1180,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// address, kept with its settings, or on again as it was
 			// (swang20201 on X)
 			res, err = library.ServerOn(in.Name, in.On)
+		case "servers/forget-remote":
+			// an agent on another computer off the lists now, its servers
+			// with it, until it connects again (五斤二十一 on Discord)
+			res, err = library.ForgetRemote(in.Agent)
 		case "servers/agents-all":
 			res, err = library.EveryServerAgents(in.Agents, in.On)
 		case "servers/agents-some":
@@ -1190,6 +1194,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveServers(in.Names)
 		case "servers/import":
 			res, err = library.ImportServer(in.Name)
+		case "servers/import-some":
+			res, err = library.ImportServers(in.Names)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
 		case "servers/copy-native":

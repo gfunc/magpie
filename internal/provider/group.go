@@ -256,8 +256,9 @@ type Group struct {
 	// its first content — text, reasoning or a tool call — before the next
 	// member is asked instead, nothing of it having reached the agent;
 	// FirstTokenWait waits as long as it takes, and 0 follows the default
-	// for every group (FirstTokenOr). The last one left is always waited
-	// for, and the slow one doesn't rest.
+	// for every group (FirstTokenOr). The last one left is let go once and
+	// asked again on a new connection, then waited for; the slow one
+	// doesn't rest.
 	FirstToken int `json:"firstToken,omitempty"`
 	// Patience is how many seconds more a request may be kept, once every
 	// member has failed and nothing of a reply has been sent, for the
@@ -1323,6 +1324,16 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 // its members; one not ready now is left out.
 func FindGroup(id string) (Group, []Member, bool) {
 	return GroupFinder()(id)
+}
+
+// MembersOf are the members a group that may not be saved yet has now (a
+// draft the routing groups page shows, or a saved group as a change to it
+// would be), found as a saved one's are (FindGroup): the groups in it from
+// those saved, the group itself in place of its saved self.
+func MembersOf(g Group) []Member {
+	entries := providerEntries()
+	all := slices.DeleteFunc(slices.Clone(sharedGroupsIn(entries)), func(x Group) bool { return x.ID == g.ID })
+	return membersIn(entries, append(all, cloneGroup(g)), cloneGroup(g))
 }
 
 // GroupHasNative says whether the group id has a member found now that

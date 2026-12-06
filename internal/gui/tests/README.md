@@ -1079,6 +1079,17 @@ panel-routing.test.cjs's requests at 380, 440 and 520px; the window's
 agent is still 2px from its stage's edge. Chromium and WebKit, in every
 language; `MAGPIE_ASSETS` selects older assets to see it fail.
 
+`panel-routing-balance.test.cjs` checks that the tray panel's Routing
+stage gives its agents a column as wide as its widest agent, with magpie
+one gap past it as the providers are one gap past magpie (Will on Discord:
+with Codex and Memory the agents' wires were about three times the
+providers', and "Remote Magpie (Mac mini)" was cut at its bracket at
+440px). The providers get the rest; a provider's name, with its computer's,
+is kept whole at 440px and wider, and narrower it is cut only once its
+account is gone. At 380, 440 and 520px; the window's Routing stage at 1100
+and 420px is as before. Chromium and WebKit, in every language; `MEASURE`
+prints the numbers, `MAGPIE_ASSETS` selects older assets to see it fail.
+
 `panel-routing-pick.test.cjs` switches a Manual routing group's model from
 the tray panel's Routing tab (#2489): only a Manual group of two or more
 that is on gets a row, its picked member a button opening the app's menu
@@ -2571,7 +2582,11 @@ its readings as a line, the least-squares line since the last top-up dashed
 on to zero, "Runs out in 3d at this pace" and the spend a day, a click (or
 Enter) enlarging the plot and another taking it back without moving the
 page, no curve for a key of one reading, and the allowances' Off taking it
-away, in Chinese and English, light and dark.
+away, in Chinese and English, light and dark. A balance read at zero or
+below (nb5p on Discord: ¥-0.03 said to run out in 2 days) says "Used up"
+with its spend a day and no dashes past now, even with a runsOut sent, in
+all five languages at 900px and 380px; `MAGPIE_ASSETS` selects older
+assets to see it fail.
 
 `segs-contrast.test.cjs` reads every Off / On control on Settings › Privacy
 (big_yooooo on X: in the dark theme the chosen side couldn't be told from

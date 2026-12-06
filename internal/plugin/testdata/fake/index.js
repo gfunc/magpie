@@ -79,6 +79,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
       // plugin's https://api.mistral.ai/v1, #5464); the loader's fetch
       // still sends to $FAKE_BASE
       api: process.env.FAKE_API || "https://fake.invalid/v1",
+      website: process.env.FAKE_WEBSITE,
       models: {
         "fake-1": { name: "Fake One", limit: { context: 1000, output: 100 } },
         "fake-claude": { name: "Fake Claude", provider: { npm: "@ai-sdk/anthropic" }, modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 2000, output: 200 } },
@@ -643,6 +644,10 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // Command Code's Go and ZCode do
         if (r === null && process.env.FAKE_MODELS_THROW === "own")
           return { "fake-1": { ...p.models["fake-1"] }, [Symbol.for("magpie.fellBack")]: true }
+        // "why": and says why beside the mark, as agy-cli does; $FAKE_WHY
+        // is what it says ("" or none: nothing)
+        if (r === null && process.env.FAKE_MODELS_THROW === "why")
+          return { "fake-1": { ...p.models["fake-1"] }, [Symbol.for("magpie.fellBack")]: true, [Symbol.for("magpie.fellBackWhy")]: process.env.FAKE_WHY }
         if (r) p.models["fake-" + r] = { ...p.models["fake-1"], id: "fake-" + r, name: r }
       }
       return p.models
