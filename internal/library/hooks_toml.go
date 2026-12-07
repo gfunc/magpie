@@ -82,7 +82,7 @@ func (f *flatFile) List(ev string) ([]json.RawMessage, error) {
 	var out []json.RawMessage
 	for i, s := range f.spans {
 		if eventOf(s.Keys, f.event) == ev {
-			out = append(out, jsonString(f.block(i)))
+			out = append(out, blockJSON(f.block(i)))
 		}
 	}
 	return out, nil
@@ -126,7 +126,7 @@ func (f flatTOML) Entry(in hookInput) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jsonString(block), nil
+	return blockJSON(block), nil
 }
 
 func (f flatTOML) Decode(ev string, e json.RawMessage) (decodedHook, error) {
@@ -149,8 +149,9 @@ func (f flatTOML) Same(a, b json.RawMessage) bool {
 	return f.same(x, y)
 }
 
-// jsonString is a block as a TOML agent's entry is held.
-func jsonString(block string) json.RawMessage {
+// blockJSON is a block as a TOML agent's entry is held, the
+// inverse of blockText.
+func blockJSON(block string) json.RawMessage {
 	b, _ := json.Marshal(block)
 	return json.RawMessage(b)
 }

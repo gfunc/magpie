@@ -188,7 +188,7 @@ func TestKimiFormatDecode(t *testing.T) {
 			if strings.Contains(tc.block, "PreToolUse") {
 				ev = "PreToolUse"
 			}
-			got, err := kimiFormat.Decode(ev, jsonString(tc.block))
+			got, err := kimiFormat.Decode(ev, blockJSON(tc.block))
 			if err != nil {
 				t.Fatalf("decode said %v", err)
 			}
@@ -198,7 +198,7 @@ func TestKimiFormatDecode(t *testing.T) {
 		})
 	}
 	// a block under another event than the list's is Kimi's refusal too
-	got, _ := kimiFormat.Decode("PostToolUse", jsonString("[[hooks]]\nevent = \"Stop\"\ncommand = \"x\"\n"))
+	got, _ := kimiFormat.Decode("PostToolUse", blockJSON("[[hooks]]\nevent = \"Stop\"\ncommand = \"x\"\n"))
 	if got.Why != "shape" {
 		t.Errorf("a Stop block read as PostToolUse: %+v", got)
 	}
@@ -224,7 +224,7 @@ func TestKimiFormatSame(t *testing.T) {
 		{"a fifth key is its text", "[[hooks]]\nevent = \"Stop\"\ncommand = \"x\"\nextra = 1\n", "[[hooks]]\nevent = \"Stop\"\nextra = 1\ncommand = \"x\"\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := kimiFormat.Same(jsonString(tc.a), jsonString(tc.b)); got != tc.want {
+			if got := kimiFormat.Same(blockJSON(tc.a), blockJSON(tc.b)); got != tc.want {
 				t.Errorf("Same = %v, want %v", got, tc.want)
 			}
 		})
@@ -459,7 +459,7 @@ func TestKimiFormatWriteSplicesTheFile(t *testing.T) {
 func TestKimiFormatWriteRefusesAnInvalidResult(t *testing.T) {
 	path := kimiFile(t, kimiSeed)
 	f, _ := kimiFormat.Open(path)
-	bad := jsonString("[[hooks]]\nevent = \"Stop\"\ncommand = \n")
+	bad := blockJSON("[[hooks]]\nevent = \"Stop\"\ncommand = \n")
 	if err := kimiWrite(t, f, path, map[string][]int{}, map[string][]json.RawMessage{"Stop": {bad}}); err == nil {
 		t.Error("a block that isn't TOML was written")
 	}
