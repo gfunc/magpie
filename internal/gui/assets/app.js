@@ -3222,6 +3222,15 @@ function dragListen(handle, move, finish) {
   return () => { for (const [t, n, f, o] of on) t.removeEventListener(n, f, o); };
 }
 
+// A drag's handle is marked so the click after letting go opens, renames
+// or removes nothing. Escape ends a drag with the button still down, and
+// WebKit clicks the handle once it is let go: the mark waits for that.
+function dragDone(handle, ev) {
+  const clear = () => setTimeout(() => delete handle.dataset.dragged, 0);
+  if (ev || !handle.dataset.dragged) clear();
+  else document.addEventListener("pointerup", clear, { once: true, capture: true });
+}
+
 // A trackpad tap can slide a few px: a press let go within 300ms and 12px is a click, not a drag.
 const tapLike = (t0, x0, y0, ev) => ev?.type === "pointerup" && performance.now() - t0 < 300 && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 12;
 
@@ -3299,7 +3308,7 @@ function dragRows(e, handle, row, list, rows, commit, start = () => {}, idle = (
     idle();
     // The click dispatched after pointerup must not rename, toggle or remove
     // (a tap-like press lets it through).
-    setTimeout(() => delete handle.dataset.dragged, 0);
+    dragDone(handle, ev);
   };
   const off = dragListen(handle, move, finish);
   return true;
@@ -3394,7 +3403,7 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
     cards.forEach((c) => { c.style.transform = ""; });
     if (save && dragging && to !== from) commit(to);
     idle();
-    setTimeout(() => delete handle.dataset.dragged, 0);
+    dragDone(handle, ev);
   };
   const off = dragListen(handle, move, finish);
   return true;
@@ -3815,7 +3824,7 @@ async function openAgentModels(a, anchor, ev) {
     for (const g of groups) {
       if (pick && !words && g.name !== pick) continue;
       const rows = g.models.filter((m) => (!onlyShown || !m.hidden || held.has(m.id)) &&
-        (!words || [m.name, m.id, gname(g), m.group].some((s) => s.toLowerCase().includes(words))));
+        (!words || hasWords([m.name, m.id, gname(g), m.group].join(" "), words)));
       if (!rows.length) continue;
       const on = g.models.filter((m) => !m.hidden).length;
       const folded = !words && !pick && shut.has(g.name);
@@ -4886,7 +4895,14 @@ async function confirmUpdate(u, go, b) {
 
 // ---------- picker ----------
 
+// hasWords: whether text has each of q's words, in any order (#9274)
+const hasWords = (text, q) => q.split(/\s+/).every((w) => text.toLowerCase().includes(w));
+// a query of several words finds a model each word matches, ranked under
+// one the whole query does: "mistral glm" (#9274)
 function score(q, o) {
+  return scoreWord(q, o) || (q.split(/\s+/).every((w) => scoreWord(w, o)) ? 5 : 0);
+}
+function scoreWord(q, o) {
   if (!q) return 1;
   const lv = o.value.toLowerCase(), ll = (o.label || "").toLowerCase();
   if (lv === q || ll === q) return 100;
@@ -6447,7 +6463,8 @@ function renderProviders(quiet) {
   // a rebuild clamps the scroll to the top: put it back
   const view = $("#view-providers"), top = view.scrollTop;
   markNewPartners();
-  keepIcons($("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"), $("#pvGroups"));
+  // with groups, the list of the ones in none is in #pvGroups: once, or two rows share a logo
+  keepIcons($("#pvGroups") || $("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"));
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   closeProtoMenu();
@@ -7248,7 +7265,9 @@ function modelInfo(m) {
   lines.push(t(imgUnknown ? "Images: not known" : m.images ? (m.group ? "Accepts images (one of its models does)" : "Accepts images") : "Text only"));
   if (m.context) {
     box.append(el("span", "badge mi-ctx", ctxShort(m.context)));
-    lines.push(t(m.group ? "Context: {n} tokens (the largest of its models')" : "Context: {n} tokens", { n: m.context.toLocaleString(intlLang()) }));
+    // a group's is its largest model's unless it follows its smallest
+    // (follows "smallest") or the user named one ("own")
+    lines.push(t(!m.group || m.follows === "own" ? "Context: {n} tokens" : m.follows === "smallest" ? "Context: {n} tokens (the smallest of its models')" : "Context: {n} tokens (the largest of its models')", { n: m.context.toLocaleString(intlLang()) }));
   }
   if (m.output) lines.push(t("Output: up to {n} tokens", { n: m.output.toLocaleString(intlLang()) }));
   if (m.group && m.members?.length) lines.push(t("Models: {models}", { models: m.members.join(", ") }));
@@ -10974,7 +10993,7 @@ function renderProviderDiscovery() {
   if (hint.hidden) return;
   hint.classList.toggle("compact", compact);
   const parent = compact ? $("#addProvider").parentElement : $("#view-providers");
-  if (hint.parentElement !== parent) parent.insertBefore(hint, compact ? null : $("#providers"));
+  if (hint.parentElement !== parent) parent.insertBefore(hint, compact ? null : $("#pvGroups") || $("#providers"));
   $("#providerDiscoveryCount").textContent = t(count === 1 ? "Found 1 local provider configuration" : "Found {n} local provider configurations", { n: count });
   const sources = [...new Set(fresh.map((c) => c.source))].join(" · ");
   $("#providerDiscoverySources").textContent = sources;
@@ -12804,7 +12823,7 @@ function renderFallback(p) {
     sugg.replaceChildren();
     if (!open && !q.value.trim()) return;
     const f = q.value.trim().toLowerCase();
-    const hits = all.filter((x) => !draft.fallback.includes(x.id) && (x.id + " " + x.label + " " + (x.g ?? "")).toLowerCase().includes(f));
+    const hits = all.filter((x) => !draft.fallback.includes(x.id) && hasWords(x.id + " " + x.label + " " + (x.g ?? ""), f));
     for (const x of hits.slice(0, 12)) {
       const c = el("button", "mchip");
       c.append(...(x.g != null ? [svg(FAN, 12, 1.5), el("span", "", x.label), tell()] : [el("span", "", x.label)]));
@@ -14301,7 +14320,7 @@ function accountQuota(data, user, capFor = () => 0, settable = null, prov) {
     line.classList.add("stale");
     line.append(el("span", "aq-asof", asOfText(q)));
   }
-  if (q?.resets?.count && !q.error) {
+  if (q?.resets?.count && !q.error && resetsShown()) {
     // Codex's are used from here too, as on Usage (roamlog on X), and from
     // a ChatGPT API row read through its Codex twin: the same plan's
     // (samePlan, tmr11235 on X), spent with that Codex account
@@ -15597,7 +15616,9 @@ function scrollCloses(box, e) {
   return !e.target.matches?.(".view,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
 }
 // openProtoMenu picks one of opts, or several when value is a list (ticked
-// in turn, menu kept open; live: choose after each tick).
+// in turn, menu kept open; live: choose after each tick). Several with an
+// item of go: true are chosen by that item alone, a click elsewhere
+// choosing nothing (the Library's Bring in, its agents ticked first).
 // placeMenu puts an app menu under its anchor, or over it, or where there
 // is more room, scrolling inside itself (#1437)
 function placeMenu(box, anchor, align = "left", dx = 0, at) {
@@ -15629,7 +15650,7 @@ function menuOpener(b) {
 }
 function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key speaks", cls = "", align = "left", live = false, search = "") {
   closeProtoMenu();
-  const multi = Array.isArray(value);
+  const multi = Array.isArray(value), go = multi && opts.some((o) => o.go);
   let picked = multi ? [...value] : null;
   // an item with its own ticked (true or false) is a setting beside the pick
   // a group heading (o.group, its values) is ticked when all of them are
@@ -15653,17 +15674,17 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     b.firstChild.replaceChildren(...(isOn(o.v, o) ? [svg(CHECK, 12, 1.9)] : []));
   };
   const items = opts.map((o) => {
-    const b = el("button", "pm-item" + (o.group ? " pm-group" : ""));
+    const b = el("button", "pm-item" + (o.group ? " pm-group" : o.go ? " pm-go" : ""));
     b.type = "button";
     if (o.title) b.title = o.title;
-    b.setAttribute("role", o.group || multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
+    b.setAttribute("role", o.go ? "menuitem" : o.group || multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
     const words = el("span", "pm-words");
     words.append(el("span", "pm-name", o.literalName ? o.name : t(o.name)), el("span", "pm-note", t(o.note)));
     b.append(el("span", "pm-tick"), words);
     tick(b, o);
     b.onclick = (e) => {
       e.stopPropagation();
-      if (!multi) { closeProtoMenu(); choose(o.v, e); return; }
+      if (!multi || o.go) { closeProtoMenu(); choose(o.go ? opts.map((o) => o.v).filter((v) => picked.includes(v)) : o.v, e); return; }
       if (o.group) {
         picked = isOn(o.v, o) ? picked.filter((v) => !o.group.includes(v)) : [...new Set([...picked, ...o.group])];
         items.forEach((it, i) => tick(it, opts[i]));
@@ -15712,7 +15733,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
       shown[e.key === "Home" ? 0 : shown.length - 1]?.focus();
     }
   };
-  holdMenu(box, anchor, keys, scroll, multi && !live ? () => {
+  holdMenu(box, anchor, keys, scroll, multi && !live && !go ? () => {
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null);
@@ -16263,8 +16284,10 @@ const dayOfKey = (k) => new Date(k + "T12:00:00");
 // this one way
 let chineseUnits = false, inUncached = false;
 // what the allowance cards leave off a window's reset line: "pace",
-// "whole" and "cost" (settings.CardHide, Yi_timeL on X)
+// "whole" and "cost", and "resets" their row of resets, wherever an
+// allowance is shown (settings.CardHide, Yi_timeL on X)
 let cardHide = [];
+const resetsShown = () => !cardHide.includes("resets");
 function fmtN(n) {
   if ((locale === "zh" || locale === "zh-TW") && chineseUnits) {
     const tw = locale === "zh-TW";
@@ -16305,26 +16328,16 @@ function fmtCost(t, prov) {
 }
 const tokensOf = (t) => t.input + t.output;
 
-// magpie's own requests (#1839): the ones it made by itself, not an agent —
-// a routing group's classifier, a web search, an image description — which
-// go to the same keys and accounts as the agents' and count against them,
-// told apart wherever usage is shown: a mark on magpie's rows, and how many
-// of a model's, a key's or an account's calls were its own
-function ownWhy() {
-  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
-}
-function ownBadge() {
-  const b = el("span", "own-badge", t("magpie's own"));
-  b.title = ownWhy();
-  return b;
-}
-
 // lazy: drawn only if what the panel shows changed (#3192)
 function renderQuotas(lazy) {
   renderPanelQuota(lazy);
   // the tray panel never shows the Usage page: its cards and curves are
   // not drawn there unseen (#3192)
   if (mode === "panel") return;
+  // a card held in a drag keeps its list, which the drag measured: drawn
+  // once it is let go (usageHandle's idle). Emptied under it, the drag
+  // ended where it was, as quotas read again every few seconds (Emin)
+  if (usageArranging) { usageRenderPending = true; return; }
   const subscriptions = $("#subscriptionUsage");
   const restoreFlash = keepQuotaFlash(subscriptions);
   const restoreRefresh = keepQuotaRefresh(subscriptions);
@@ -16369,7 +16382,6 @@ function renderQuotas(lazy) {
     restoreRefresh();
     return;
   }
-  if (usageArranging) { usageRenderPending = true; restoreRefresh(); return; }
   // less the ones hidden from it (overviewCards, the Usage page's)
   const shown = overviewCards(cards);
   subscriptions.hidden = !shown.length;
@@ -16503,7 +16515,7 @@ function renderQuotas(lazy) {
       // balance alone says it in its row)
       const read = !brief && sub.windows?.length && !sub.error && readWhen(shownSub, true);
       if (read) box.append(read);
-      if (!brief && !history && sub.resets?.count) {
+      if (!brief && !history && sub.resets?.count && resetsShown()) {
         const r = el("div", "quota-resets");
         r.append(resetsWords(sub.resets, sub));
         // only Codex's are spent from here: a GLM team's are spent on
@@ -17965,10 +17977,12 @@ function asOfText(q, short = false) {
     ? text + " · " + t("A cached window has expired; current allowance is unknown") : text;
 }
 
-// shortWindow: "5 hours" as 5h, "7 days" as 7d; any other name as it is.
+// shortWindow: "5 hours" as 5h, "7 days" as 7d, a model's own week
+// "7 days · Opus" as 7d · Opus (Yi_timeL on X: a row beside a "7d" one
+// said "7 天 · Opus"); any other name as it is.
 function shortWindow(name) {
-  const m = /^(\d+)\s*(minute|hour|day|week|month)s?$/i.exec(name || "");
-  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] : winWord(name);
+  const m = /^(\d+)\s*(minute|hour|day|week|month)s?(\s*·\s*\S.*)?$/i.exec(name || "");
+  return m ? m[1] + { minute: "m", hour: "h", day: "d", week: "w", month: "mo" }[m[2].toLowerCase()] + (m[3] ? " · " + m[3].replace(/^\s*·\s*/, "") : "") : winWord(name);
 }
 
 // panelWho names a card's account; a name the user gave it is their own
@@ -18074,7 +18088,7 @@ function panelQuotaCard(q, first = false) {
   const spark = ws[0] && !ws[0].tiers ? quotaSpark(q, ws[0]) : null;
   if (spark) card.append(spark);
   if (q.asOf) card.append(el("span", "pq-sub pq-asof", asOfText(q, true)));
-  if (q.resets?.count) {
+  if (q.resets?.count && resetsShown()) {
     const r = el("div", "pq-resets");
     r.append(resetsWords(q.resets, q));
     if (codexResetCard(q)) { // as on the Usage page
@@ -18199,7 +18213,7 @@ function codexResetCard(q) {
 // Claude sign-in.) A Claude card at a used-up limit opens that page; any
 // other card has "" (ahz2ygnhjmIJ0E0 on X: "cc有reset的功能，magpie能接入吗").
 function claudeResets(q, c, b) {
-  if (q.error || !/^([^/]+\/)?claude$/.test(q.provider) || !q.windows?.some((w) => !w.text && !w.lane && w.used >= 100)) return "";
+  if (!resetsShown() || q.error || !/^([^/]+\/)?claude$/.test(q.provider) || !q.windows?.some((w) => !w.text && !w.lane && w.used >= 100)) return "";
   const r = el("div", c + " claude-resets"), go = el("button", b, t("Open ↗"));
   r.append(el("span", "", t("Limit resets are used on claude.ai")), go);
   go.title = t("Claude gives some plans a free limit reset now and then. Use it in Settings › Usage on claude.ai, signed in as this account.");
@@ -18319,10 +18333,11 @@ function autoResetBrief(q) {
   if (!autoResetKept(q)) return null;
   const on = autoResetOn(q);
   const s = el("span", "acct-auto" + (on ? " on" : ""));
-  if (q.resets?.count) s.append(el("span", "acct-auto-n", "↺ " + q.resets.count + " ·"));
+  const n = resetsShown() && q.resets?.count;
+  if (n) s.append(el("span", "acct-auto-n", "↺ " + n + " ·"));
   s.append(el("span", "acct-auto-say", t("Auto-use")), autoResetButton(q));
   const w = autoResetWhen(q);
-  s.title = (q.resets?.count ? t(q.resets.count === 1 ? "1 reset" : "{n} resets", { n: q.resets.count }) + "\n" : "")
+  s.title = (n ? t(n === 1 ? "1 reset" : "{n} resets", { n }) + "\n" : "")
     + t("Auto-use resets:") + "\n" + AUTO_RESET_CASES.map((c) => "· " + t(c.say) + ": " + t(w[c.id] ? "On" : "Off")).join("\n");
   const used = resetsUsedLine(q);
   if (used) s.title += "\n" + used.textContent;
@@ -19357,6 +19372,8 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   g.onpointerleave = () => { hot.style.display = "none"; tip.hidden = true; };
   // the ranking asks for one thing to stand out
   box.emphasize = (key) => {
+    // one folded into Other has no colour of its own: Other stands out
+    if (key != null && !segs.some((r) => r.dataset.k === key)) key = "\0other";
     for (const r of segs) {
       const dimDay = l.day && r.dataset.day !== l.day;
       const color = dimDay ? "var(--faint)" : r.dataset.color;
@@ -19373,12 +19390,16 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
 // each with its share, its other figures, and a click that lists only its
 // requests (a provider or an agent), or those of its model. picked is the
 // one the filter has picked, if any; the ones past the chart's colours are
-// left out of it and said in a line.
+// folded into one Other row, which opens to show each of them (connor_yang
+// on Discord), and stays open through a redraw of the same split.
 function drawLedRank(box, l, split, metric, picked, choose, compact) {
   // a redraw (a pick, a refresh) leaves the ranking scrolled where it was
   const kept = box.scrollTop;
   box.replaceChildren();
   const { top, rest, list } = ledCategories(l, split, metric);
+  // Other open on this split stays open; another split's is forgotten
+  const wasOpen = box.otherOpen === split;
+  box.otherOpen = "";
   if (l.chartBy || ledMean(metric)) {
     const colors = ledCategories(l.chartBy ? { by: l.chartBy } : l, split, metric, true).top;
     for (const x of top) x.color = colors.find((c) => c.id === x.id)?.color || "var(--faint)";
@@ -19386,8 +19407,8 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
   if (!list.length) return;
   const sum = list.reduce((a, x) => a + ledValue(metric, x), 0) || 1;
   const leader = Math.max(1, ledRankValue(metric, top[0]));
-  const one = (x, color, plain) => {
-    const b = el("button", "rk" + (plain ? " plain" : "") + (picked && picked === x.id ? " on" : ""));
+  const one = (x, color, click = () => choose(x)) => {
+    const b = el("button", "rk" + (picked && picked === x.id ? " on" : ""));
     b.type = "button";
     const v = ledRankValue(metric, x), gs = ledGroupSpeed(x);
     const l1 = el("div", "rk-a");
@@ -19430,7 +19451,7 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     // of those, the replies magpie ended stuck in a loop (#1858)
     if (x.loops) l2.append(" · ", Object.assign(el("span", "rk-bad rk-loop"), { textContent: t("{n} looped", { n: ledNum(x.loops) }), title: t("Replies magpie ended because the model kept repeating itself") }));
     b.append(l1, bar, l2);
-    if (!plain) b.onclick = () => choose(x);
+    b.onclick = click;
     b.onpointerenter = () => box.chart?.emphasize?.(x.id);
     b.onpointerleave = () => box.chart?.emphasize?.(null);
     return b;
@@ -19443,7 +19464,21 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
       if (x.rates) acc.rates = ledRatesPlus(acc.rates, x.rates);
       return acc;
     }, { id: "\0other", name: t("Other ({n})", { n: rest.length }) });
-    box.append(one(tot, "var(--faint)", true));
+    let kids = [];
+    const o = one(tot, "var(--faint)", () => fold(!kids.length)), nm = o.querySelector(".rk-nm");
+    const fold = (on) => {
+      box.otherOpen = on ? split : "";
+      o.setAttribute("aria-expanded", on);
+      kids.forEach((k) => k.remove());
+      kids = on ? rest.map((x) => one(x, "var(--faint)")) : [];
+      o.after(...kids);
+      ledRankEdges(box);
+    };
+    o.classList.add("rk-other");
+    nm.append(el("span", "chev", svg(CHEV_R, 10, 1.7)));
+    o.title = nm.title = rest.slice(0, 10).map((x) => t(x.name || x.id)).concat(rest.length > 10 ? "…" : []).join("\n");
+    box.append(o);
+    fold(wasOpen);
   }
   box.scrollTop = kept;
   box.onscroll = () => ledRankEdges(box);
@@ -19624,7 +19659,7 @@ function fontChoices(s) {
 // The sender finishes its own queued writes; the other page updates now.
 window.receiveFonts = (s) => {
   if (web || prefsBusy) return;
-  const fonts = { uiFont: s.uiFont || null, codeFont: s.codeFont || null };
+  const fonts = { uiFont: s.uiFont || null, codeFont: s.codeFont || null, fallbackFont: s.fallbackFont || "" };
   if (prefs) Object.assign(prefs, fonts);
   if (state?.settings) Object.assign(state.settings, fonts);
   window.desktopFonts.apply(fonts);
@@ -19713,6 +19748,7 @@ function renderFonts(s) {
         "Font style", "sess-menu font-menu", "right");
     };
   }
+  window.drawFallbackFont?.(current); // General › Advanced, generalmore.js
 }
 
 // applyPrefs paints and speaks as the saved settings say, costs at the
@@ -20670,9 +20706,11 @@ function tick(label, on) {
   return [l, c];
 }
 
-// trayCardID names a Usage page card as settings.TrayUsage does: its
-// provider, and the account when there is one.
-const trayCardID = (q) => q.user ? q.provider + "|" + q.user : q.provider;
+// trayCardID names a Usage page card as settings.TrayUsages does
+// (provider.QuotaCardID): its provider, and the account when there is
+// one, or on one of a provider's keys the key's fingerprint, not its name,
+// which a rename changes and two keys can share (#9103)
+const trayCardID = (q) => q.provider + (q.key ? "|" + q.key : q.user ? "|" + q.user : "");
 // IN_USE ends the id of a card that follows the subscription's account in
 // use, the one the gateway goes to first, rather than naming one
 const IN_USE = "|*";
@@ -22518,7 +22556,7 @@ function dockChoice(s) {
 function prefsKeep(s) {
   return { theme: s.theme, accent: s.accent || "", colorblind: !!s.colorblind, reduceMotion: !!s.reduceMotion, noBird: !!s.noBird, lang: s.lang, tray: s.tray, dock: !!s.dock, dockWindow: !!s.dockWindow, dockNever: !!s.dockNever, lightweight: s.lightweight, keepAwake: !!s.keepAwake, keepAwakeDisplay: !!s.keepAwakeDisplay, noWSLAgents: !!s.noWSLAgents, quitNoAsk: !!s.quitNoAsk, restoreOnQuit: !!s.restoreOnQuit, proxy: s.proxy || "", pluginProxy: s.pluginProxy || "", updateProxy: s.updateProxy || "", updateSource: s.updateSource || "",
     sessionTerminal: s.sessionTerminal || "",
-    uiFont: s.uiFont || null, codeFont: s.codeFont || null,
+    uiFont: s.uiFont || null, codeFont: s.codeFont || null, fallbackFont: s.fallbackFont || "",
     otel: s.otel || {},
     trayUsages: s.trayUsages || [],
     redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, codexWarmup: s.codexWarmup || "",
@@ -23983,7 +24021,7 @@ if (mode === "window") {
         set("--crumb-max", "none");
         return;
       }
-      const head = $(":is(#view-library .lib-head, #view-plugins .pm-head, #view-settings .set-head, #addSheet .add-tools.afloat):not([hidden] *)");
+      const head = $(":is(#view-library .lib-head, #view-plugins .pm-head, #view-settings .set-head, .view .afloat):not([hidden] *)");
       const c = crumb.getBoundingClientRect(), gap = parseFloat(getComputedStyle(crumb).columnGap) || 0;
       const wide = kids.map((e) => (e.tagName === "B" ? e.scrollWidth : e.getBoundingClientRect().width) + gap);
       const whole = Math.ceil(wide.reduce((w, x) => w + x, 0) - (kids.length ? gap : 0));

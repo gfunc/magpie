@@ -805,6 +805,7 @@ type Server struct {
 // New makes a gateway.
 func New() *Server {
 	redact.SetKeyPath(filepath.Join(settings.Dir(), "redact.key"))
+	redact.SetSentPath(filepath.Join(settings.Dir(), "redact-sent"))
 	s := &Server{
 		// a request counted against a MaxRPM waits for room in its minute
 		// first (rpm.go); the ChatGPT backend is spoken to over HTTP/1.1
@@ -1213,6 +1214,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		close(s.sessionsSaved)
 		provider.FlushServed() // what answered last, kept for the next start and the CLI
 		flushSticks()          // who answered which conversation, for the next start or the magpie handed over to
+		redact.FlushSent()     // how each text sent was masked, so the next start sends it the same
 		// the MCP servers the hub started end with the gateway
 		StopHub()
 	}()
@@ -2706,6 +2708,10 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		stood = true
 	}
 	p, model, ok := provider.Resolve(id)
+	if !ok && provider.RelistForMissing(r.Context(), id) {
+		// a plugin's list that left it out is read again, as serve reads it
+		p, model, ok = provider.Resolve(id)
+	}
 	// a gateway key held to some models (#882) counts no tokens on one it
 	// may not use, as it would be refused serving it
 	askedName := named
@@ -2718,8 +2724,9 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 	// a routing group held to some accounts counts on one of them, or
 	// the local estimate says the count, as for a key's (countOn)
 	r = heldByGroupAt(r, id)
-	// nor on one the user disabled (#1867)
-	if countOff(w, r, provider.Anthropic, id) {
+	// nor on one the user disabled (#1867), or left unticked unless the
+	// user set it for the request (serve's moved)
+	if countOff(w, r, provider.Anthropic, id, stood) {
 		return
 	}
 	// nor on a decision model or a group of them, which hold no
@@ -3083,7 +3090,7 @@ func (s *Server) gemini(w http.ResponseWriter, r *http.Request) {
 		if countHeld(w, r, provider.Gemini, model, model) {
 			return
 		}
-		if countOff(w, r, provider.Gemini, model) { // nor a disabled one (#1867)
+		if countOff(w, r, provider.Gemini, model, false) { // nor a disabled or unticked one (#1867)
 			return
 		}
 		s.geminiCount(w, model, body)
@@ -3227,7 +3234,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// request on for, else agent (#8885)
 	ruleAgent := ruleAgentOf(r)
 	metadata := requestSessionMetadata(r.Header, body)
-	r = r.WithContext(withCodexPluginSubagent(r.Context(), codexPluginSubagent(cmp.Or(who.agent, agent), r.Header, body)))
+	codexSub, codexParent := codexPluginSubagent(cmp.Or(who.agent, agent), r.Header, body)
+	r = r.WithContext(withCodexPluginSubagent(r.Context(), codexSub, codexParent))
 	var clientResponseID string // only a reply released to the client owns this ID
 	call := Call{Time: start, From: from, Model: unprefixed(modelOf(body)), Agent: who.agent, Via: who.via, Kind: requestCallKind(r.Header, metadata),
 		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context())}
@@ -3304,6 +3312,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			logBody(maskedCopy(r.Context(), body))
 		}
 		finishCapture()
+		// on the Routing page too, with why: the usage log alone had it
+		s.turnedAwayRoute(r, &call, start)
 		call.Millis = time.Since(start).Milliseconds()
 		s.record(call)
 		logged()
@@ -3488,12 +3498,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 	}
 	p, model, ok := provider.Resolve(asked)
+	if !ok && provider.RelistForMissing(r.Context(), asked) {
+		// a plugin's list left it out while its vendor answered a
+		// narrower one (Kiro asked from China lists no Claude, ajyxqo8 on
+		// Discord): read again, it may be back
+		p, model, ok = provider.Resolve(asked)
+	}
 	// a model the user disabled (#1867) — asked by its id, the model a
 	// sub-agent was put on, a group with every model in it disabled — is
 	// refused here, before anything is sent anywhere; a group with one
 	// left goes on without the rest (provider.membersIn)
 	if msg, off := idOff(asked); off {
 		call.Status, call.Error = 403, "model disabled"
+		writeError(w, from, 403, toldOff(r, asked, msg))
+		turnedAway()
+		return
+	}
+	// nor one the user left unticked in its provider's model list: its
+	// picks are what it serves, asked by name too (JackyFill on X). A
+	// model the user set for the request (a Claude Code tier, a Codex
+	// side call's, DSH's compaction: moved; a subagent's) is theirs,
+	// ticked or not.
+	if msg, off := untickedOff(asked); off && moved == nil && !subagent.Moved() {
+		call.Status, call.Error = 403, "model unticked"
 		writeError(w, from, 403, toldOff(r, asked, msg))
 		turnedAway()
 		return
@@ -3812,7 +3839,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				if r.Context().Err() != nil {
 					call.Status, call.Error = canceled(r.Context())
 				}
-				s.notDescribed(r, &call, start)
 				writeError(w, from, 502, fmt.Sprintf("model %q can't see images, and %s couldn't describe the image for it: %v%s%s", call.Model, see, err, missingSeerNote(), autoSeerNote(see)))
 				turnedAway()
 				return
@@ -4218,7 +4244,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				switch {
 				case !s.blindTo(c.p.ID, c.model, in):
 					sees, seesAt = append(sees, c), append(seesAt, pl.order[i])
-				case in == nil:
+				case in == nil && !s.sightRefused(c.p.ID, c.model):
+					// one that has turned an image away is known not
+					// to see, whatever its list says (aaron0x10 on X)
 					unknown, unknownAt = append(unknown, c), append(unknownAt, pl.order[i])
 				}
 			}
@@ -5057,6 +5085,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			} else if in != nil && !*in {
 				attemptBody, _ = textOnlyBody(from, body) // omit images in prior turns and tool results
 			}
+		}
+		if s.sightRefused(c.p.ID, c.model) && hasImage(from, attemptBody) {
+			// one that turned an image away, with nothing to describe it
+			// (else it was described above), is given its tool results'
+			// and earlier turns' images omitted, as one its list says is
+			// text-only is: a Codex session's screenshot in the history
+			// had every later turn refused (aaron0x10 on X). A new image
+			// stays, for it to turn away and the next to be asked
+			attemptBody, _ = textOnlyBody(from, attemptBody)
 		}
 		// a middleware's onProvider changes what this provider is sent
 		attemptBody = triedOn(r.Context(), c.p, c.model, attemptBody)
@@ -5997,6 +6034,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					i--
 					continue
 				}
+			} else if _, current := textOnlyBody(from, attemptBody); !current {
+				// nothing describes them, and the images are a tool's or
+				// an earlier turn's: it is asked again with them omitted
+				// (sightRefused above), keeping its place (aaron0x10 on X)
+				try.Fail = failSight
+				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				i--
+				continue
 			}
 		}
 		if !floored && !hw.passing && hw.code() == 400 {
@@ -6265,6 +6310,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			skipped = append(skipped, c.label()+": "+call.Error)
 			continue
+		}
+		if !last && !hw.passing && !hw.refused && imageRefused(hw.code(), hw.errBody()) && hasImage(from, attemptBody) {
+			// the model can't take the image it was sent, and nothing
+			// describes it (else it was asked again above): a 400 over
+			// the image, not the request, so the next candidate, which may
+			// see, is asked, and this one doesn't rest (it isn't retryable).
+			// CatPaw's text-only prompt refused a Codex screenshot, and the
+			// group ended there (aaron0x10 on X). Its other accounts hold
+			// the same model and aren't sent it; refuseSight keeps it from
+			// the next turn's new images (#756's pick)
+			if other == nil {
+				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+			}
+			try.Fail = failSight
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			skipped = append(skipped, c.label()+": "+call.Error)
+			cands = append(cands[:i+1:i+1], notMates(cands[i+1:], c)...)
+			busyNow = slices.DeleteFunc(busyNow, func(b busyTry) bool { return b.c.p.ID == c.p.ID && b.c.model == c.model })
+			if i < len(cands)-1 {
+				continue
+			}
+			last = true
 		}
 		if !last && hw.failed() && failure(hw.code(), hw.errBody()) == failProxy {
 			// the proxy didn't take the connection: the request never got
@@ -7230,6 +7297,13 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if from == provider.Responses && (p.Account == nil || p.Account.Agent != "codex") {
 		body = joinToolRuns(body)
 		body = orphanedToolOutputs(body)
+	}
+	// but not a call with no result after it: the ChatGPT backend refuses
+	// it "No tool output found for function call <id>" as OpenAI's API
+	// does, on every turn after (JiYiice on X, Pi on a ChatGPT account's
+	// model). Codex sends every call answered, so its own request goes
+	// byte for byte.
+	if from == provider.Responses {
 		body = pairToolItems(body)
 	}
 	if from == provider.Chat {
@@ -11317,7 +11391,8 @@ var leadingRejectedOptionalField = lazyre.New("(?i)^\\s*([a-z_]+)\\s+is\\s+(?:un
 // turned away: litellm's "'priority' is not supported for 'service_tier'
 // on this model" (#3978). The name after "for" is what separates this
 // from a value's refusal ("... is not supported with this model"),
-// which reaches the client as it came.
+// which reaches the client as it came. Read for the service tier alone:
+// another field's value named so is that value's refusal (#9114).
 var valueRejectedForField = lazyre.New("(?i)['\"\\x60][^'\"\\x60]{0,64}['\"\\x60]\\s+is\\s+(?:unsupported|not supported)\\s+for\\s+['\"\\x60]([a-z_]+)['\"\\x60]")
 
 // unsupportedFieldList is a vendor naming one or more fields it won't take
@@ -11378,9 +11453,15 @@ func unsupportedOptionalField(fault any, field string) bool {
 				return true
 			}
 		}
-		for _, match := range valueRejectedForField.FindAllStringSubmatch(v, -1) {
-			if match[1] == field {
-				return true
+		// Only the tier: the request does without one and a provider that
+		// turns away its value serves none (#3978). Any other field's
+		// value ("'1.5' is not supported for 'temperature'", #9114) is
+		// the value's refusal, and another value of it is still taken.
+		if field == tierField {
+			for _, match := range valueRejectedForField.FindAllStringSubmatch(v, -1) {
+				if match[1] == field {
+					return true
+				}
 			}
 		}
 		for _, match := range unsupportedFieldList.FindAllStringSubmatchIndex(v, -1) {
