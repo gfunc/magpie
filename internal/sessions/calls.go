@@ -78,16 +78,17 @@ type callFile struct {
 	// readSize is the size of the file being read (prepareCalls), for
 	// growCalls
 	readSize int64
-	// bigFrame: read from a frame of more than framePatches (loadCalls)
-	bigFrame bool
-	Size     int64
-	Mod      int64  // unix nanoseconds
-	Off      int64  // after the last whole line read
-	Head     digest // of the prefix, to tell one replaced from one grown
-	HeadSize int
-	Path     string
-	Calls    []Call
-	Agent    string
+	// oldFrames: read from a frame an older magpie wrote, of more than
+	// framePatches or in gob, from a shard of its own (loadCalls)
+	oldFrames bool
+	Size      int64
+	Mod       int64  // unix nanoseconds
+	Off       int64  // after the last whole line read
+	Head      digest // of the prefix, to tell one replaced from one grown
+	HeadSize  int
+	Path      string
+	Calls     []Call
+	Agent     string
 	// where the line being handled begins and ends, and where the last reply's did
 	At, End, AsstEnd int64
 	Strs             map[string]string
@@ -1635,7 +1636,7 @@ func ReadCallSource(s CallSource) []Call {
 	if isKeptPath(s.Path) {
 		return readKeptSource(s)
 	}
-	st := readCalls(file{path: s.Path, key: s.Key, agent: s.Agent, size: s.Size, mod: modOf(s.Modified)})
+	st := readCallsFor(file{path: s.Path, key: s.Key, agent: s.Agent, size: s.Size, mod: modOf(s.Modified)}, true)
 	// Requests retains its own compact snapshot. Keeping the expanded parser's
 	// calls as well doubles residency, especially for long active sessions. The
 	// append-frame shard still carries the continuation for the next read.
