@@ -39,6 +39,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/termsafe"
 	"github.com/yetone/magpie/internal/tuitools"
 	// the settings MCP server's tools (gateway.SettingsMCP)
 	_ "github.com/yetone/magpie/internal/settingsmcp"
@@ -260,7 +261,7 @@ func Main(v string) {
 		// with the agent's HOME (an account's own), where magpie has no
 		// folders and makes none
 		if err := tuihelper.Run(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "magpie:", err)
+			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(err.Error()))
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -270,7 +271,7 @@ func Main(v string) {
 		// MCP server tui-helper names). Like the helper, it runs with the
 		// agent's HOME, where magpie makes nothing
 		if err := tuitools.RunMCP(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "magpie:", err)
+			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(err.Error()))
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -323,7 +324,7 @@ func Main(v string) {
 			code = e.code
 		}
 		if msg := err.Error(); msg != "" {
-			fmt.Fprintln(os.Stderr, "magpie:", msg)
+			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(msg))
 		}
 		exit(code)
 	}
@@ -576,6 +577,8 @@ func run(args []string) error {
 			// left them behind
 			leaveSignals()
 			return claudetui.Run(args[1:])
+		case claudetui.StatusCommand: // internal: the status line of the bridge's Claude Code
+			return claudetui.RunStatus(args[1:])
 		case "statusline":
 			return statuslineCmd(args)
 		case "tools":
@@ -696,7 +699,7 @@ func run(args []string) error {
 	gateway.WhileServing = append(gateway.WhileServing, gateway.KeepBucketArchiveBounded)
 	if len(args) == 0 {
 		if hasGUI {
-			return runGUI(true, "")
+			return runOpened()
 		}
 		gateway.Serves = "tui"
 		return runTUI()
@@ -1033,7 +1036,7 @@ func showField(a *agent.Agent, f *agent.Field) error {
 func disconnect(a *agent.Agent) error {
 	before := a.Values()
 	linked := agent.LinkedOf(a)
-	if err := a.Disconnect(); err != nil {
+	if err := a.Leave(); err != nil {
 		return err
 	}
 	now := a.Values()

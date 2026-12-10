@@ -127,6 +127,7 @@ func resetCalls() {
 	callRoot = ""
 	callSwept = time.Time{}
 	callGeneration++
+	relistedSeen.mark(nil, 0)
 	resetOCCalls()
 	// ZCode's listing names another HOME's files: a read after a Reset()
 	// would otherwise hand back sources that are not here. It is stamped,
@@ -204,7 +205,7 @@ func pruneCalls(files []file) {
 	}
 	// what a file gone on its own held stays in Usage (kept_gone.go)
 	hold := keepGone(root, on, shards)
-	sweepCallPacks(root, on)
+	sweepCallPacks(root, on, hold)
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
 		if e.IsDir() || hold[e.Name()] {

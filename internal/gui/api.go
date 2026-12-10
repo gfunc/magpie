@@ -1545,6 +1545,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.NoGroupSavings {
 			boot["noGroupSavings"] = true
 		}
+		if s.NoGroupTokens {
+			boot["noGroupTokens"] = true
+		}
 		// and the sidebar's groups folded, Plugins' among them, so their
 		// pages are away from the first paint (layout.js)
 		if f := navFolded(s); len(f) > 0 {
@@ -2016,7 +2019,8 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				resumeOnWire(a)
 			}
 		case "disconnect":
-			err = a.Disconnect()
+			// the user's own: what magpie made for it goes too (Leave)
+			err = a.Leave()
 		default:
 			http.NotFound(rw, r)
 			return
@@ -2212,6 +2216,26 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
+		wakeQuotaEvery() // which holds the background refresh too
+		writeJSON(rw, settingsState())
+	})
+	// how often the allowances are read in the background, 0 for off
+	// (Axel Burks on Discord)
+	mux.HandleFunc("POST /api/settings/quota-every", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Every int `json:"every"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		s.QuotaEvery = in.Every
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		wakeQuotaEvery()
 		writeJSON(rw, settingsState())
 	})
 	// whether magpie searches for a model whose provider searches by itself
@@ -2226,6 +2250,24 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		s := settings.Load()
 		s.SearchAll = in.On
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether a search turn whose model has no fetch tool of its own gets
+	// magpie's guarded web_fetch (Settings › Models › Web search, #9030)
+	mux.HandleFunc("POST /api/settings/search-fetch", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		s.SearchFetch = in.On
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -2494,6 +2536,56 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.Groups != nil {
 			s.NoGroupSavings = !*in.Groups
 		}
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether every routing group's Tokens row is shown (NoGroupTokens,
+	// chen on Discord, 12-09): the row's right-click Hide this line and
+	// Settings › General › Advanced's Tokens on group cards
+	mux.HandleFunc("POST /api/settings/group-tokens", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil {
+			http.Error(rw, `send "on"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.NoGroupTokens = !*in.On
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether a plain open of magpie shows its window (OpenInTray; Alex on
+	// Discord): Settings › General › Advanced › Show window when magpie
+	// opens, read at the app's next start (plainOpenInTray)
+	mux.HandleFunc("POST /api/settings/open-window", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil {
+			http.Error(rw, `send "on"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.OpenInTray = !*in.On
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

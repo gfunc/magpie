@@ -537,7 +537,12 @@ setting, and TestEveryAgentInLibrary (internal/library) every agent.
   check now also runs where agents are added: internal/agent's
   TestEveryAgentNamedForTheLibrary fails on an agent that targetOf's
   cases and noLibrary both leave unnamed.
-- Seen 3× (2026-11-11, 2026-11-15, 2026-11-17).
+- 12-09: 7e9e7d515a and 7ba8026897 added two QuotaSpan fields, ran
+  chosen internal/provider tests by name, and left that package's own
+  TestQuotaSpanCarriesEveryWindowField red on CI (#9617). Both bodies
+  carry the same run record word for word.
+- Seen 4× (2026-11-11, 2026-11-15, 2026-11-17, 2026-12-09). The rule is
+  acceptance criterion 3 in the code standards ("Run `./...`").
 
 **A byte-for-byte check of a stream allows what the protocol allows,
 and its failure message counts against what it compared.**
@@ -569,6 +574,21 @@ and its failure message counts against what it compared.**
 **An edit to a file a cache is keyed by costs every user a rebuild** is
 in the code standards since 12-08. See
 [Moved to the code standards](#moved-to-the-code-standards).
+
+**Bytes shared without a copy keep a check that runs in every test.**
+- 9fcc45b9e2 (12-09) made Recent calls hold the request body through
+  unsafe.String instead of a copy, which is right only while nothing
+  writes the bytes after. Its probe ran on chosen test groups and was
+  dropped with the guard test, "since no break of these could make it
+  red". The pooled buffers in the same commit kept theirs:
+  passbuf.go fills a returned buffer with 0xA5 whenever
+  testing.Testing().
+- The review ran the dropped probe over the whole gateway suite on
+  mote: 15,754 shared bodies, none changed. That holds today, and
+  nothing will say so when a later change writes into a body.
+- Keep the probe in the tree behind testing.Testing() (keep a copy,
+  compare at TestMain's end), so every later run checks it.
+- Seen 1× (2026-12-09).
 
 **A full run gives the slow packages room.** `go test ./...` at the default
 10m timeout times out in internal/gateway (#2108), and under load in
@@ -868,6 +888,34 @@ too.**
 - Seen 1× (2026-10-08).
 
 ## Concurrency and tests
+
+**A check that reads a value and then how much of the work that value
+holds reads both under the lock that moves them.**
+- The near-cap check read an account's usage, then how many turns that
+  reading held (lanes.inReading). A turn near the cap read the usage
+  again and raised that count outside the check's lock. Another
+  session's check, landing between its two reads, paired 80% with the
+  7 turns that only 88% held. It saw room that wasn't there and let an
+  eighth four-point turn in, to 92% of a 90% cap. That is #9237 at /6,
+  three days after e4f8532fcc fixed /3 of the same test by another
+  route. The trace caught the torn pair at once; logging by hand hid
+  it, and so did fresh processes. readTold now counts under the check.
+- The first test for the fix slowed the usage read to widen the gap.
+  It stayed green with the lock taken out by hand, so it guarded
+  nothing. The test that stayed holds the check after it has read the
+  usage, and is red at once without the lock.
+- When a fix closes a flake, ask what other interleaving reaches the same
+  wrong pair before closing the issue.
+- The same day, the other side of it: a reset is a write to what reads
+  see. sessions.Reset cleared most of its caches under their own locks
+  before it took mu. Turning gateway mode off forgets twice, the second
+  time late from ownTurned's goroutine, and that Reset landed inside the
+  next listing and emptied the folders it read. The Sessions page then
+  listed none of this computer's sessions (#7064's line 237, CI run
+  48393898412). Reset now takes storeMu, as Delete and the moves do
+  (5afa59eee0). A reset or forget takes the lock its readers take, not
+  only the one its own fields have.
+- Seen 1× (2026-12-10).
 
 **Randomness added to a timing decision is a variable a test can set, and
 the tests run each order it can pick.**
@@ -1281,6 +1329,17 @@ promised for after the push is not a run.**
   job was red at 930558481f until d7db4d6c9d. Neither body ran -race.
   The cause is not only a pool: -race allocates for itself, so every
   byte or allocation count needs its one -race run.
+- The same day, a third time: 948db44e76 read request bodies into pooled
+  chunks and added TestRequestBodyChunksCopiedOnce, a budget that needs
+  the pool warm, with no -race run; it was red in the race job. Its
+  body also said "the existing readSized tests pass unchanged" from a
+  `-run` subset on WSL. On CI the pool was empty after a shard's
+  earlier GCs, and TestRequestBodyNotCopiedForItsLastBytes went red on
+  all three gateway jobs (8.59 MB against 8.52). Every push for ~50
+  minutes went out on that red until 1c61ae20fa.
+- A budget whose number depends on a pool or cache holds with it empty,
+  or warms it inside the test. Check it with the pool empty, not only
+  in the order one `-run` happens to give.
 - Seen 1× (2026-12-09).
 
 **A deferred write keeps the destination it was armed for.**
