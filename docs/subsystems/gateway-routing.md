@@ -133,18 +133,22 @@ request, not estimated tokens. Video status and content reads are not new
 invocations.
 
 The [Codex backend relay](../../internal/gateway/codex_backend.go) tracks direct
-Responses, compaction, image generation and edits, and memory summary requests.
-The relay uses the saved account's provider ID, `codex` for Codex's own ChatGPT
-sign-in, and `openai` for Codex's own OpenAI API key. A request that goes through
-`serve`, including a fallback from an untracked or already-held sign-in, is
-tracked only there for its selected provider. The relay does not report sign-in,
-credential refresh, model lists, or other non-model operations.
+Responses, compaction, image requests, and memory summary requests. It tracks
+OpenAI inference requests that use the relay too. These include Chat
+Completions, legacy Completions, embeddings, moderation, transcription,
+translation, vendor token counts, and video generation. The relay uses the saved
+account's provider ID, `codex` for Codex's own ChatGPT sign-in, and `openai` for
+Codex's own OpenAI API key. Only `serve` tracks an execution it dispatches. That
+includes a fallback from an untracked or already-held sign-in. The relay does
+not report sign-in, credential refresh, model lists, or other non-model
+operations.
 
 Known streams to tracked providers are refused before the vendor send. This
 includes Codex relay requests that ask for streaming, Codex Realtime call setup,
-and audio routes that use a vendor stream or socket. Unary native speech, such
-as Gemini text to speech, is tracked. If a vendor unexpectedly returns a stream,
-Magpie closes it and returns a sanitized 502 without forwarding stream data.
+and audio routes that use a vendor stream or socket, such as relayed speech.
+Unary native speech, such as Gemini text to speech, is tracked. If a vendor
+unexpectedly returns a stream, Magpie closes it and returns a sanitized 502
+without forwarding stream data.
 Once tracking opens, Magpie does not fail over to a different provider or model.
 The routed `token-gateway/` calls do not enter local tracking.
 

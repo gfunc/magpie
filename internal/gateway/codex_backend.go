@@ -34,6 +34,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -1175,21 +1176,25 @@ func (s *Server) trackCodexRelay(w http.ResponseWriter, r *http.Request, rest, b
 	if r.Method != http.MethodPost || !s.tokenGatewayReportIDs[id] {
 		return nil, true
 	}
-	rest = strings.TrimSuffix(rest, "/")
+	streamOnly := false
 	switch rest {
-	case "/realtime/calls", "/live":
-		writeError(w, provider.Responses, http.StatusBadRequest, errTrackedStream.Error())
-		return nil, false
-	case "/responses", "/responses/compact", "/images/generations", "/images/edits", "/memories", "/memories/trace_summarize":
+	case "/realtime/calls", "/live", "/audio/speech":
+		streamOnly = true
+	case "/responses", "/responses/compact", "/responses/input_tokens", "/chat/completions", "/completions", "/embeddings", "/moderations",
+		"/images/generations", "/images/edits", "/images/variations", "/memories", "/memories/trace_summarize",
+		"/audio/transcriptions", "/audio/translations", "/videos", "/videos/edits", "/videos/extensions":
 	default:
-		return nil, true
+		video, action, ok := strings.Cut(strings.TrimPrefix(rest, "/videos/"), "/")
+		if !strings.HasPrefix(rest, "/videos/") || !ok || video == "" || action != "remix" {
+			return nil, true
+		}
 	}
+	streaming := streamOnly || streams || topGet(body, "stream").Bool() || codexRelayWantsSSE(r.Header)
 	model := modelOf(body)
-	streaming := streams || topGet(body, "stream").Bool() || codexRelayWantsSSE(r.Header)
-	if rest == "/images/edits" {
-		formModel, formStream, err := codexRelayImageEditForm(r, body)
+	if !streaming {
+		formModel, formStream, err := codexRelayModelForm(r.Header.Get("Content-Type"), body)
 		if err != nil {
-			writeError(w, provider.Responses, http.StatusBadRequest, "invalid Codex image edit form")
+			writeError(w, provider.Responses, http.StatusBadRequest, "invalid Codex relay form")
 			return nil, false
 		}
 		model, streaming = cmp.Or(formModel, model), streaming || formStream
@@ -1201,6 +1206,30 @@ func (s *Server) trackCodexRelay(w http.ResponseWriter, r *http.Request, rest, b
 		return nil, false
 	}
 	return tracked, true
+}
+
+func codexRelayUsage(rest string, body []byte) Usage {
+	switch rest {
+	case "/chat/completions", "/completions":
+		var reply struct {
+			Usage cUsage `json:"usage"`
+		}
+		if decodeJSON(body, &reply) == nil {
+			return reply.Usage.usage()
+		}
+	case "/embeddings":
+		return Usage{Input: retrievedTokens(body)}
+	case "/responses/input_tokens":
+		return Usage{Input: int(topGet(body, "input_tokens").Int())}
+	default:
+		var reply struct {
+			Usage rUsage `json:"usage"`
+		}
+		if decodeJSON(body, &reply) == nil {
+			return reply.Usage.usage()
+		}
+	}
+	return Usage{}
 }
 
 func codexRelayWantsSSE(h http.Header) bool {
@@ -1220,8 +1249,8 @@ func codexRelayWantsSSE(h http.Header) bool {
 	return false
 }
 
-func codexRelayImageEditForm(r *http.Request, body []byte) (model string, streaming bool, err error) {
-	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+func codexRelayModelForm(contentType string, body []byte) (model string, streaming bool, err error) {
+	media, params, err := mime.ParseMediaType(contentType)
 	if media != "multipart/form-data" {
 		return "", false, nil
 	}
@@ -1340,7 +1369,8 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		u += "?" + r.URL.RawQuery
 	}
 	streams := streamOf(body)
-	tracked, proceed := s.trackCodexRelay(w, r, rest, base, body, on, streams)
+	reportPath := strings.TrimSuffix(rest, "/")
+	tracked, proceed := s.trackCodexRelay(w, r, reportPath, base, body, on, streams)
 	if !proceed {
 		return
 	}
@@ -1349,14 +1379,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		w = tracked
 		defer func() {
 			if rest != "/responses" && tracked.answered.Load() && tracked.rejected.Load() == 0 {
-				var reply struct {
-					Usage rUsage `json:"usage"`
-				}
-				if decodeJSON(tracked.body.Bytes(), &reply) == nil {
-					uu = reply.Usage.usage()
-				}
+				uu = codexRelayUsage(reportPath, tracked.body.Bytes())
 			}
-			tracked.finish(&Call{Time: start, From: provider.Responses, Status: tracked.status, Usage: uu}, reportModelUsage, "")
+			kind := reportModelUsage
+			if reportPath == "/embeddings" {
+				kind = gollmv1.UsageKind_USAGE_KIND_EMBEDDING
+			}
+			tracked.finish(&Call{Time: start, From: provider.Responses, Status: tracked.status, Usage: uu}, kind, "")
 		}()
 	}
 	// Codex's turn on its own sign-in, the one account it has, with

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -22,13 +23,16 @@ func TestTokenGatewayCodexRelayReporting(t *testing.T) {
 	const request = `{"model":"gpt-5.5","input":"ping"}`
 	const stream = `{"model":"gpt-5.5","input":"ping","stream":true}`
 	const streamed = "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
+	const chatReply = `{"choices":[],"usage":{"prompt_tokens":17,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":3}}}`
 
 	for _, tc := range []struct {
 		name, endpoint, request, reply, wantOrder string
 		model, accept                             string
 		status                                    int
 		saved, shared, denyOpen, denyUsage        bool
-		vendorSSE, imageForm, apiKey              bool
+		vendorSSE, multipartForm, apiKey          bool
+		kind                                      gollmv1.UsageKind
+		quantities                                []*gollmv1.Quantity
 	}{
 		{name: "saved_compaction", endpoint: "/responses/compact", request: request, accept: "application/json, text/event-stream;q=0", reply: compaction, status: 200, saved: true, wantOrder: "open,provider,usage,reply"},
 		{name: "own_compaction", endpoint: "/responses/compact", request: request, reply: compaction, status: 200, wantOrder: "open,provider,usage,reply"},
@@ -43,11 +47,17 @@ func TestTokenGatewayCodexRelayReporting(t *testing.T) {
 		{name: "usage_not_confirmed", endpoint: "/responses/compact", request: request, reply: compaction, status: 503, saved: true, denyUsage: true, wantOrder: "open,provider,usage,reply"},
 		{name: "memory_summary", endpoint: "/memories/trace_summarize", request: `{"model":"gpt-5.5","traces":[]}`, reply: `{"output":[],` + usage + `}`, status: 200, wantOrder: "open,provider,usage,reply"},
 		{name: "image_generation", endpoint: "/images/generations", model: "gpt-image-2", request: `{"model":"gpt-image-2","prompt":"a magpie"}`, reply: `{"data":[],` + usage + `}`, status: 200, wantOrder: "open,provider,usage,reply"},
-		{name: "image_edit_stream_refused", endpoint: "/images/edits", request: "true", imageForm: true, reply: streamed, status: 400, vendorSSE: true, wantOrder: "reply"},
-		{name: "image_edit_unary", endpoint: "/images/edits", request: "false", imageForm: true, model: "gpt-image-2", reply: `{"data":[],` + usage + `}`, status: 200, wantOrder: "open,provider,usage,reply"},
+		{name: "image_edit_stream_refused", endpoint: "/images/edits", request: "true", multipartForm: true, reply: streamed, status: 400, vendorSSE: true, wantOrder: "reply"},
+		{name: "image_edit_unary", endpoint: "/images/edits", request: "false", multipartForm: true, model: "gpt-image-2", reply: `{"data":[],` + usage + `}`, status: 200, wantOrder: "open,provider,usage,reply"},
 		{name: "realtime_call_refused", endpoint: "/realtime/calls", request: `{"sdp":"v=0\r\n","session":{"model":"gpt-realtime"}}`, reply: `{"ok":true}`, status: 400, wantOrder: "reply"},
 		{name: "live_call_refused", endpoint: "/live", apiKey: true, request: `{"sdp":"v=0\r\n","session":{"model":"gpt-realtime"}}`, reply: `{"ok":true}`, status: 400, wantOrder: "reply"},
 		{name: "own_api_key", endpoint: "/responses/compact", request: request, reply: compaction, status: 200, apiKey: true, wantOrder: "open,provider,usage,reply"},
+		{name: "api_key_chat", endpoint: "/chat/completions", request: `{"model":"gpt-5.5","messages":[{"role":"user","content":"ping"}]}`, reply: chatReply, status: 200, apiKey: true, wantOrder: "open,provider,usage,reply"},
+		{name: "api_key_embedding", endpoint: "/embeddings", request: `{"model":"text-embedding-3-small","input":"ping"}`, reply: `{"data":[],"usage":{"prompt_tokens":4,"total_tokens":4}}`, model: "text-embedding-3-small", status: 200, apiKey: true, wantOrder: "open,provider,usage,reply", kind: gollmv1.UsageKind_USAGE_KIND_EMBEDDING, quantities: []*gollmv1.Quantity{{Kind: "input", Unit: "tokens", Value: "4"}, {Kind: "output", Unit: "tokens", Value: "0"}}},
+		{name: "api_key_transcription", endpoint: "/audio/transcriptions", request: "false", reply: `{"text":"heard","usage":{"input_tokens":8,"output_tokens":2}}`, model: "gpt-4o-transcribe", status: 200, apiKey: true, multipartForm: true, wantOrder: "open,provider,usage,reply", quantities: []*gollmv1.Quantity{{Kind: "input", Unit: "tokens", Value: "8"}, {Kind: "output", Unit: "tokens", Value: "2"}}},
+		{name: "api_key_chat_stream_refused", endpoint: "/chat/completions", request: stream, reply: streamed, status: 400, apiKey: true, vendorSSE: true, wantOrder: "reply"},
+		{name: "api_key_transcription_stream_refused", endpoint: "/audio/transcriptions", request: "true", reply: streamed, model: "gpt-4o-transcribe", status: 400, apiKey: true, multipartForm: true, vendorSSE: true, wantOrder: "reply"},
+		{name: "api_key_speech_stream_refused", endpoint: "/audio/speech", request: `{"model":"gpt-4o-mini-tts","input":"ping","voice":"coral"}`, reply: "audio bytes", status: 400, apiKey: true, wantOrder: "reply"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.saved {
@@ -85,13 +95,13 @@ func TestTokenGatewayCodexRelayReporting(t *testing.T) {
 				chatgptBase(t, handler)
 			}
 			requestType, body := "application/json", tc.request
-			if tc.imageForm {
+			if tc.multipartForm {
 				var form strings.Builder
 				mw := multipart.NewWriter(&form)
 				if err := mw.WriteField("stream", tc.request); err != nil {
 					t.Fatal(err)
 				}
-				if err := mw.WriteField("model", "gpt-image-2"); err != nil {
+				if err := mw.WriteField("model", cmp.Or(tc.model, "gpt-image-2")); err != nil {
 					t.Fatal(err)
 				}
 				if err := mw.Close(); err != nil {
@@ -181,10 +191,13 @@ func TestTokenGatewayCodexRelayReporting(t *testing.T) {
 				t.Error("reporter received the vendor credential")
 			}
 			event := use.GetEvent()
-			if event.GetKind() != gollmv1.UsageKind_USAGE_KIND_MODEL || event.GetProvenance() != gollmv1.UsageProvenance_USAGE_PROVENANCE_PROVIDER_ACTUAL || event.GetOutcome() != gollmv1.RequestOutcome_REQUEST_OUTCOME_SUCCESS || !event.GetOccurredAt().IsValid() {
+			if event.GetKind() != cmp.Or(tc.kind, gollmv1.UsageKind_USAGE_KIND_MODEL) || event.GetProvenance() != gollmv1.UsageProvenance_USAGE_PROVENANCE_PROVIDER_ACTUAL || event.GetOutcome() != gollmv1.RequestOutcome_REQUEST_OUTCOME_SUCCESS || !event.GetOccurredAt().IsValid() {
 				t.Errorf("usage event classification: %v", event)
 			}
 			want := []*gollmv1.Quantity{{Kind: "input", Unit: "tokens", Value: "12"}, {Kind: "output", Unit: "tokens", Value: "9"}, {Kind: "cache_read", Unit: "tokens", Value: "5"}, {Kind: "reasoning", Unit: "tokens", Value: "3"}}
+			if tc.quantities != nil {
+				want = tc.quantities
+			}
 			if !slices.EqualFunc(event.GetQuantities(), want, func(a, b *gollmv1.Quantity) bool { return proto.Equal(a, b) }) {
 				t.Errorf("measured usage=%v, want %v", event.GetQuantities(), want)
 			}
