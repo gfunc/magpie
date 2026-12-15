@@ -658,9 +658,11 @@ type Server struct {
 	// tokenGateway is the managed direct-gollm client, nil when the feature is
 	// off. tokenGatewayErr holds a configuration or startup-conflict fault so
 	// a recognized target fails closed rather than reaching a local provider.
-	tokenGateway      tokengateway.ModelClient
-	tokenGatewayClose func() error
-	tokenGatewayErr   error
+	tokenGateway          tokengateway.ModelClient
+	tokenGatewayReporter  tokengateway.Reporter
+	tokenGatewayReportIDs map[string]bool
+	tokenGatewayClose     func() error
+	tokenGatewayErr       error
 	// videoHolds are the videos whose vendor asked to wait before their
 	// status is asked again (video_busy.go)
 	videoHolds videoHolds
@@ -2883,6 +2885,10 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 	if level := desktopSubagentEffort(r, agentOf(r), body, pick); level != "" && ok && !provider.Reasonless(p.ID, model) {
 		body = withFixedEffort(provider.Anthropic, body, fitLevel(level, p.Efforts(model)))
 	}
+	if id, ok := tokengateway.Target(id); ok && s.tokenGatewayEnabled() {
+		s.countTokenGateway(w, r, body, id)
+		return
+	}
 	s.countOn(w, r, p, model, ok, body)
 }
 
@@ -4769,6 +4775,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			budgetLet()
 		}
 	}()
+	if s.tokenGatewayReportIDs[p.ID] && !isGroup {
+		if streams {
+			call.Status, call.Error = http.StatusBadRequest, "tracked provider streaming is not supported in this build"
+			writeError(w, from, call.Status, call.Error)
+			turnedAway()
+			return
+		}
+		operation, err := s.openTrackedUnary(r.Context(), p.ID, model)
+		if err != nil {
+			call.Status, call.Error = reportStatus(err), "token gateway reporting denied"
+			writeError(w, from, call.Status, call.Error)
+			turnedAway()
+			return
+		}
+		tracked := newTrackedUnaryWriter(w)
+		w = tracked
+		defer tracked.release()
+		defer tracked.commitUsage(r.Context(), operation, &call, ownCaller(r))
+	}
 	for i := 0; i < len(cands); i++ {
 		if failedRow != nil {
 			failedRow()

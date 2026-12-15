@@ -34,16 +34,19 @@ type gollmCall struct {
 	md      metadata.MD
 	modelID string
 	body    []byte
+	request any
 }
 
 type fakeGollm struct {
 	gollmv1.UnimplementedModelProxyServiceServer
+	gollmv1.UnimplementedReporterServiceServer
 	mu            sync.Mutex
 	calls         []gollmCall
 	status        int
 	body          string
 	invocationFor func(key string) string
 	deny          *status.Status
+	denyReport    *status.Status
 	list          []*gollmv1.PublicModel
 }
 
@@ -99,6 +102,60 @@ func (f *fakeGollm) ListPublicModels(ctx context.Context, _ *gollmv1.ListPublicM
 	return &gollmv1.ListPublicModelsResponse{Models: f.list}, nil
 }
 
+func (f *fakeGollm) recordReport(ctx context.Context, method string, request any) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, gollmCall{method: method, md: md, request: request})
+}
+
+func (f *fakeGollm) reportDenied() error {
+	if f.denyReport != nil {
+		return f.denyReport.Err()
+	}
+	return nil
+}
+
+func (f *fakeGollm) CreateInvocation(ctx context.Context, req *gollmv1.CreateInvocationRequest) (*gollmv1.Invocation, error) {
+	f.recordReport(ctx, "CreateInvocation", req)
+	if err := f.reportDenied(); err != nil {
+		return nil, err
+	}
+	return &gollmv1.Invocation{Id: req.GetId(), Attribution: req.GetAttribution()}, nil
+}
+
+func (f *fakeGollm) ReportUsageEvent(ctx context.Context, req *gollmv1.ReportUsageEventRequest) (*gollmv1.ReportUsageEventResponse, error) {
+	f.recordReport(ctx, "ReportUsageEvent", req)
+	if err := f.reportDenied(); err != nil {
+		return nil, err
+	}
+	return &gollmv1.ReportUsageEventResponse{Event: &gollmv1.UsageEvent{Id: "ue_1", InvocationId: req.GetInvocationId(), Kind: req.GetEvent().GetKind(), Quantities: req.GetEvent().GetQuantities(), Provenance: req.GetEvent().GetProvenance()}}, nil
+}
+
+func (f *fakeGollm) ReportCostEvent(ctx context.Context, req *gollmv1.ReportCostEventRequest) (*gollmv1.ReportCostEventResponse, error) {
+	f.recordReport(ctx, "ReportCostEvent", req)
+	if err := f.reportDenied(); err != nil {
+		return nil, err
+	}
+	return &gollmv1.ReportCostEventResponse{Event: &gollmv1.CostEvent{Id: "ce_1", InvocationId: req.GetInvocationId(), UsageEventId: req.GetEvent().GetUsageEventId(), ProviderCost: req.GetEvent().GetProviderCost(), TenantCharge: req.GetEvent().GetTenantCharge()}}, nil
+}
+
+func (f *fakeGollm) BatchReportEvents(ctx context.Context, req *gollmv1.BatchReportEventsRequest) (*gollmv1.BatchReportEventsResponse, error) {
+	f.recordReport(ctx, "BatchReportEvents", req)
+	if err := f.reportDenied(); err != nil {
+		return nil, err
+	}
+	return &gollmv1.BatchReportEventsResponse{}, nil
+}
+
+func (f *fakeGollm) ReportLateEvent(ctx context.Context, req *gollmv1.ReportLateEventRequest) (*gollmv1.ReportLateEventResponse, error) {
+	f.recordReport(ctx, "ReportLateEvent", req)
+	if err := f.reportDenied(); err != nil {
+		return nil, err
+	}
+	return &gollmv1.ReportLateEventResponse{Event: &gollmv1.CostEvent{Id: "ce_late_1", InvocationId: req.GetInvocationId(), UsageEventId: req.GetEvent().GetUsageEventId()}, CounterState: "pending"}, nil
+}
+
 func (f *fakeGollm) snapshot() []gollmCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -113,6 +170,7 @@ func startGollm(t *testing.T, f *fakeGollm) string {
 	}
 	srv := grpc.NewServer()
 	gollmv1.RegisterModelProxyServiceServer(srv, f)
+	gollmv1.RegisterReporterServiceServer(srv, f)
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
 	return "http://" + lis.Addr().String()

@@ -51,7 +51,7 @@ func TestLoadExternalRejectsBadConfig(t *testing.T) {
 		"wrong resource":     `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:UseModelSet@gollm::budget_pool/s"]}`,
 		"short deployment":   `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:InvokeModelDeployment@gollm::model_deployment/demo/*"]}`,
 		"embedded glob":      `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:UseModelSet@gollm::model_set/de*mo"]}`,
-		"finance action":     `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:ReportCostEvent@gollm::invocation/i"]}`,
+		"supplier cost read": `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:ViewSupplierCost@gollm::invocation/i"]}`,
 		"cosmetic tenant":    `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":["gollm:UseModelSet@gollm:tenant:model_set/s"]}`,
 		"too many scopes":    `{"mode":"external","iam_token_url":"https://i/x","client_id":"extapp:7","secret_file":"/s","audience":"app:2","bff_origin":"https://b","scope":[` + strings.Join(tooMany, ",") + `]}`,
 	}

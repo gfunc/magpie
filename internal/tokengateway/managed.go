@@ -38,8 +38,10 @@ func DialManaged(ctx context.Context, cfg Config) (ModelClient, func() error, er
 		return nil, nil, err
 	}
 	c := &managedClient{
-		proxy:  gollmv1.NewModelProxyServiceClient(conn),
-		proofs: newSAProofSource(cfg, nil),
+		proxy:    gollmv1.NewModelProxyServiceClient(conn),
+		reporter: gollmv1.NewReporterServiceClient(conn),
+		conn:     conn,
+		proofs:   newSAProofSource(cfg, nil),
 	}
 	c.unary = map[Protocol]unaryRPC{
 		Chat:       c.proxy.ChatCompletions,
@@ -54,9 +56,11 @@ func DialManaged(ctx context.Context, cfg Config) (ModelClient, func() error, er
 type unaryRPC func(context.Context, *gollmv1.UnaryRequest, ...grpc.CallOption) (*gollmv1.UnaryResponse, error)
 
 type managedClient struct {
-	proxy  gollmv1.ModelProxyServiceClient
-	proofs ProofSource
-	unary  map[Protocol]unaryRPC
+	proxy    gollmv1.ModelProxyServiceClient
+	reporter gollmv1.ReporterServiceClient
+	conn     *grpc.ClientConn
+	proofs   ProofSource
+	unary    map[Protocol]unaryRPC
 }
 
 func (c *managedClient) List(ctx context.Context) (ModelPage, error) {

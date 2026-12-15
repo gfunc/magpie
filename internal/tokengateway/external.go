@@ -22,7 +22,7 @@ var externalUnaryRoutes = map[Protocol]string{
 }
 
 // DialExternal constructs the public BFF HTTP client. Network I/O starts only
-// with List or Unary, so unsupported calls fail before IAM or BFF traffic.
+// with a model or Reporter call, so unsupported calls fail before IAM or BFF traffic.
 func DialExternal(ctx context.Context, cfg ExternalConfig) (ModelClient, func() error, error) {
 	normalized, err := normalizeExternalConfig(cfg)
 	if err != nil {

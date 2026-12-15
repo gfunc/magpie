@@ -102,12 +102,53 @@ No provider key or second Authorization header is added. Status and protocol
 body, including error JSON, are relayed unchanged. Successful replies pass only
 the BFF's declared optional headers and cache control.
 
-Both modes serve the same five unary protocols. A streamed target fails with
-`ErrStreamUnsupported` before IAM or BFF network traffic. The public model list
-appears under the same prefix and follows the calling key's model visibility.
-The [`token_gateway.go`](../../internal/gateway/token_gateway.go),
+Both modes serve the same five unary protocols. A streamed target is refused with
+HTTP 400 before IAM or BFF network traffic. `ModelClient.Stream` also returns
+`ErrStreamUnsupported`. The public model list appears under the same prefix and
+follows the calling key's model visibility. The
+[`token_gateway.go`](../../internal/gateway/token_gateway.go),
 [`managed.go`](../../internal/tokengateway/managed.go), and
 [`external.go`](../../internal/tokengateway/external.go) sources own these paths.
+
+### Reporting and receipts
+
+Both adapters implement `tokengateway.Reporter` with the pinned gollm message
+shapes. Managed reporting calls gollm directly over gRPC. External reporting
+uses the accepted BFF HTTP routes. Every write carries one bearer and one
+unchanged write key. Operational reads carry no write key. The adapters preserve
+batch order, `client_ref`, exact decimal Money and FX values, duplicate results,
+correction results, and `applied`, `pending`, and `ledger_only` late states.
+Reconciliation puts the opaque `item_id` in the path and optional `note` in the
+body. It does not add a gollm request field.
+
+External `report_provider_ids` opts direct local providers into reporting. A
+tracked unary call opens one stable Invocation before the first provider send.
+An open denial prevents the provider call. The gateway commits measured usage
+before releasing the unary reply. Tracked streaming is refused before any
+provider or reporter contact. Routed token-gateway executions never enter this
+reporting path and are not reported twice.
+
+Provider replies do not create actual costs. A trusted receipt producer submits
+`usage_only`, `immediate_actual`, or `late_actual` with `magpie usage
+report-token-gateway`. The command reads one strict JSON observation on stdin.
+It requires the original operation and Invocation. Actuals also require the
+committed UsageEvent ID, both exact money tracks, and non-secret rate, FX, and
+provenance metadata. Immediate actuals use one CostEvent. Late actuals use one
+late event linked to the same UsageEvent. They share the actual-cost write key.
+Corrections use the correction RPC instead of another report key. The operator
+can resubmit the original observation without another vendor call. `pending` is
+a committed result, not a transport error.
+
+Free internal `count_tokens` uses the existing local estimator. It opens one
+Invocation and reports one internal UsageEvent with internal provenance and
+quantity 1. It emits no CostEvent, Hold, price snapshot, or provider call.
+Denied, failed, vendor-priced, or missing-price work is not classified as free.
+
+Operation and UsageEvent IDs appear only on an `ownCaller` reply. They never go
+to a vendor or a shared or keyed caller. The implementation has no receipt
+listener, automatic catch-up, outbox, vendor polling, historical migration, or
+managed or external model streaming. `usage.jsonl` remains history, not a report
+queue.
 
 Without the configuration variable, the feature is off and local routing is
 unchanged. A configuration fault or a startup conflict with a local provider

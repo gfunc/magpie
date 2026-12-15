@@ -111,11 +111,15 @@ refused. Public endpoints require HTTPS. Plaintext is limited to the owned
 private test network. Without the variable, the feature is off and no
 token-gateway client is created.
 
-External scope contains 1-16 distinct canonical model permissions. This unary
-client accepts only `InvokeModelDeployment`, `UseModelSet`, and
-`ConsumeBudgetPool` with their exact gollm resource shapes. It sorts the
-canonical permissions before the grant. It does not accept reporting, finance,
-or supplier-cost permissions.
+External scope contains 1-16 distinct canonical permissions. Model routing
+accepts `InvokeModelDeployment`, `UseModelSet`, and `ConsumeBudgetPool`.
+Reporting also accepts `ReportUsageEvent`, `ReportCostEvent`, `ViewInvocation`,
+`CorrectCostEvent`, `ReconcileInvocation`, and `ReconcileBudgetPool` with their
+exact gollm resource shapes. Scope literals contain only printable ASCII. The
+client sorts permissions before the grant. Supplier-cost reads and unrelated
+finance actions are not accepted. Only external mode accepts
+`report_provider_ids`. It contains distinct local provider IDs whose unary calls
+are reported. Cross-mode members are refused even when explicitly empty.
 
 IAM owns service-account and external Application credentials and proof
 issuance. The `secret_file` value is a path, not a secret in configuration JSON.
@@ -135,15 +139,21 @@ keep their existing paths, formats, permissions, and owners. `usage.jsonl`
 remains local history, not a report queue. Magpie does not derive IAM identity
 from a local caller key or send provider account data to IAM, BFF, or gollm.
 Only the original local provider receives its own key. The existing local
-provider and account paths described on this page are unchanged.
+provider and account paths described on this page are unchanged. External
+reporter drafts reject provider credentials, local key names and fingerprints,
+identity fields, and server-owned correction fields before proof acquisition or
+network I/O.
 
-This M2a path adds only the external public model list and unary client. It has
-no Reporter, receipt CLI, managed streaming, or external streaming. It does not
-claim live acceptance, performance results, or composed acceptance.
-Configuration and proof code lives in
+This M2b path adds reporting and receipt observation. It does not add managed or
+external model streaming, a receipt listener, automatic catch-up, an outbox,
+vendor polling, or historical migration. Live acceptance, performance results,
+and composed acceptance are not claimed. Configuration and proof code lives in
 [`config.go`](../../internal/tokengateway/config.go) and
-[`proof.go`](../../internal/tokengateway/proof.go). The external transport is
-[`external.go`](../../internal/tokengateway/external.go).
+[`proof.go`](../../internal/tokengateway/proof.go). The transports are
+[`managed_reporter.go`](../../internal/tokengateway/managed_reporter.go) and
+[`external_reporter.go`](../../internal/tokengateway/external_reporter.go).
+Strict observation parsing lives in
+[`observation_json.go`](../../internal/tokengateway/observation_json.go).
 
 ## Responsibilities and sources of truth
 

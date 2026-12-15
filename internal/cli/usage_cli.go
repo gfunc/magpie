@@ -84,6 +84,9 @@ func lastWindow(v string) (time.Duration, error) {
 }
 
 func usageTo(out io.Writer, args []string) error {
+	if len(args) > 1 && args[1] == "report-token-gateway" {
+		return usageTokenGatewayTo(os.Stdin, out, args[2:])
+	}
 	const how = "usage: magpie usage [--csv [--account <name>] [--provider <id>]] [--days <n>|--last <dur>] [today|7d|30d|all]"
 	asCSV := false
 	if i := slices.Index(args, "--csv"); i > 0 {

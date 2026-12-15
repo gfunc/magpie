@@ -1,8 +1,9 @@
 // Package tokengateway owns the typed ports, configuration, and proof
-// providers for executing model calls through the token gateway instead of a
-// local provider. The managed client speaks gollm's public gRPC surface
-// directly with a tenant-local service-account proof. The external client uses
-// a scoped external Application proof on the public BFF HTTP routes.
+// providers for executing and reporting model calls through the token gateway
+// instead of a second local accounting authority. The managed client speaks
+// gollm's public gRPC surface directly with a tenant-local service-account proof.
+// The external client uses a scoped external Application proof on the public BFF
+// HTTP routes.
 package tokengateway
 
 import (

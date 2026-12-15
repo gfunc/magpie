@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -19,25 +20,28 @@ const ConfigEnv = "MAGPIE_TOKEN_GATEWAY_CONFIG_FILE"
 // modes are mutually exclusive. DialManaged keeps this type for compatibility;
 // DialExternal takes the narrower ExternalConfig produced by External.
 type Config struct {
-	Mode          string   `json:"mode"`
-	IAMTokenURL   string   `json:"iam_token_url"`
-	ClientID      string   `json:"client_id"`
-	SecretFile    string   `json:"secret_file"`
-	Audience      string   `json:"audience"`
-	GollmGRPCAddr string   `json:"gollm_grpc_addr"`
-	BFFOrigin     string   `json:"bff_origin"`
-	Scope         []string `json:"scope"`
+	Mode              string   `json:"mode"`
+	IAMTokenURL       string   `json:"iam_token_url"`
+	ClientID          string   `json:"client_id"`
+	SecretFile        string   `json:"secret_file"`
+	Audience          string   `json:"audience"`
+	GollmGRPCAddr     string   `json:"gollm_grpc_addr"`
+	BFFOrigin         string   `json:"bff_origin"`
+	Scope             []string `json:"scope"`
+	ReportProviderIDs []string `json:"report_provider_ids"`
+	present           map[string]bool
 }
 
 // ExternalConfig is the typed public BFF configuration. It has no managed gRPC
 // target, so an external client cannot fall back to direct gollm.
 type ExternalConfig struct {
-	IAMTokenURL string
-	ClientID    string
-	SecretFile  string
-	Audience    string
-	BFFOrigin   string
-	Scope       []string
+	IAMTokenURL       string
+	ClientID          string
+	SecretFile        string
+	Audience          string
+	BFFOrigin         string
+	Scope             []string
+	ReportProviderIDs []string
 }
 
 // External validates and returns the external view of a configuration file.
@@ -46,12 +50,13 @@ func (c Config) External() (ExternalConfig, error) {
 		return ExternalConfig{}, fmt.Errorf("tokengateway: mode %q is not external", c.Mode)
 	}
 	cfg := ExternalConfig{
-		IAMTokenURL: c.IAMTokenURL,
-		ClientID:    c.ClientID,
-		SecretFile:  c.SecretFile,
-		Audience:    c.Audience,
-		BFFOrigin:   c.BFFOrigin,
-		Scope:       append([]string(nil), c.Scope...),
+		IAMTokenURL:       c.IAMTokenURL,
+		ClientID:          c.ClientID,
+		SecretFile:        c.SecretFile,
+		Audience:          c.Audience,
+		BFFOrigin:         c.BFFOrigin,
+		Scope:             append([]string(nil), c.Scope...),
+		ReportProviderIDs: append([]string(nil), c.ReportProviderIDs...),
 	}
 	return normalizeExternalConfig(cfg)
 }
@@ -69,6 +74,20 @@ func Load(path string) (Config, error) {
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return Config{}, errors.New("tokengateway: parse config: trailing data")
+		}
+		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
+	}
+	cfg.present = make(map[string]bool, len(fields))
+	for name := range fields {
+		cfg.present[name] = true
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -90,11 +109,29 @@ func LoadFromEnv() (cfg Config, ok bool, err error) {
 	return cfg, true, nil
 }
 
+func (c Config) has(name string) bool {
+	if c.present != nil {
+		return c.present[name]
+	}
+	switch name {
+	case "gollm_grpc_addr":
+		return c.GollmGRPCAddr != ""
+	case "bff_origin":
+		return c.BFFOrigin != ""
+	case "scope":
+		return len(c.Scope) != 0
+	case "report_provider_ids":
+		return len(c.ReportProviderIDs) != 0
+	default:
+		return false
+	}
+}
+
 func (c Config) validate() error {
 	switch c.Mode {
 	case "managed":
-		if c.BFFOrigin != "" || len(c.Scope) != 0 {
-			return errors.New("tokengateway: bff_origin and scope are only for external mode")
+		if c.has("bff_origin") || c.has("scope") || c.has("report_provider_ids") {
+			return errors.New("tokengateway: bff_origin, scope, and report_provider_ids are only for external mode")
 		}
 		if c.ClientID == "" {
 			return errors.New("tokengateway: client_id is required")
@@ -113,7 +150,7 @@ func (c Config) validate() error {
 		}
 		return nil
 	case "external":
-		if c.GollmGRPCAddr != "" {
+		if c.has("gollm_grpc_addr") {
 			return errors.New("tokengateway: gollm_grpc_addr is only for managed mode")
 		}
 		_, err := c.External()
@@ -140,7 +177,17 @@ func (c ExternalConfig) validate() error {
 		return err
 	}
 	_, err := canonicalExternalScopes(c.Scope)
-	return err
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, id := range c.ReportProviderIDs {
+		if !validReference(id, 126) || seen[id] {
+			return errors.New("tokengateway: report_provider_ids must contain distinct printable provider ids")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func normalizeExternalConfig(c ExternalConfig) (ExternalConfig, error) {
@@ -247,6 +294,12 @@ var externalScopeKinds = map[string]externalScopeKind{
 	"gollm:InvokeModelDeployment": {resourceType: "model_deployment", segments: 3},
 	"gollm:UseModelSet":           {resourceType: "model_set", segments: 1},
 	"gollm:ConsumeBudgetPool":     {resourceType: "budget_pool", segments: 1},
+	"gollm:ReconcileBudgetPool":   {resourceType: "budget_pool", segments: 1},
+	"gollm:ReportUsageEvent":      {resourceType: "invocation", segments: 1},
+	"gollm:ReportCostEvent":       {resourceType: "invocation", segments: 1},
+	"gollm:ViewInvocation":        {resourceType: "invocation", segments: 1},
+	"gollm:CorrectCostEvent":      {resourceType: "invocation", segments: 1},
+	"gollm:ReconcileInvocation":   {resourceType: "invocation", segments: 1},
 }
 
 func canonicalExternalScopes(scope []string) ([]string, error) {
@@ -258,10 +311,15 @@ func canonicalExternalScopes(scope []string) ([]string, error) {
 		if value == "" || len(value) > 256 || strings.Count(value, "@") != 1 {
 			return nil, errors.New("tokengateway: external scope contains a non-canonical permission")
 		}
+		for i := 0; i < len(value); i++ {
+			if value[i] < 0x20 || value[i] > 0x7e {
+				return nil, errors.New("tokengateway: external scope contains a non-printable permission")
+			}
+		}
 		action, resource, _ := strings.Cut(value, "@")
 		kind, ok := externalScopeKinds[action]
 		if !ok {
-			return nil, fmt.Errorf("tokengateway: external scope action %q is not for public models", action)
+			return nil, fmt.Errorf("tokengateway: external scope action %q is not supported", action)
 		}
 		prefix := "gollm::" + kind.resourceType + "/"
 		path, ok := strings.CutPrefix(resource, prefix)

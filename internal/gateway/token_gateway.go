@@ -54,6 +54,15 @@ func (s *Server) loadTokenGateway() {
 		return
 	}
 	s.tokenGateway, s.tokenGatewayClose = client, closeFn
+	if reporter, ok := client.(tokengateway.Reporter); ok {
+		s.tokenGatewayReporter = reporter
+	}
+	if cfg.Mode == "external" {
+		s.tokenGatewayReportIDs = map[string]bool{}
+		for _, id := range cfg.ReportProviderIDs {
+			s.tokenGatewayReportIDs[id] = true
+		}
+	}
 }
 
 // tokenGatewayEnabled reports whether a token-gateway configuration was loaded
