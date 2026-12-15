@@ -119,25 +119,42 @@ unchanged write key. Operational reads carry no write key. The adapters preserve
 batch order, `client_ref`, exact decimal Money and FX values, duplicate results,
 correction results, and `applied`, `pending`, and `ledger_only` late states.
 Reconciliation puts the opaque `item_id` in the path and optional `note` in the
-body. It does not add a gollm request field.
+body. Invocation IDs have at most 126 bytes. Item IDs have at most 137 bytes.
+Both start with an ASCII letter or digit and then allow letters, digits, dots,
+underscores, and hyphens. Reconciliation does not add a gollm request field.
 
-External `report_provider_ids` opts direct local providers into reporting. A
-tracked unary call opens one stable Invocation before the first provider send.
-An open denial prevents the provider call. The gateway commits measured usage
-before releasing the unary reply. Tracked streaming is refused before any
-provider or reporter contact. Routed token-gateway executions never enter this
-reporting path and are not reported twice.
+External `report_provider_ids` opts local provider IDs into reporting on the
+model, retrieval, Decisions and System One, audio, image, vendor token count,
+video submission, and native POST routes. Magpie opens one Invocation for the
+selected provider and model before sending. An open refusal prevents the send.
+Magpie commits measured usage before releasing the unary reply. If the vendor
+returns no token counts, Magpie reports one observed request, not estimated
+tokens. Video status and content reads are not new invocations.
+
+Known streams to tracked providers are refused before the vendor send. This
+includes speech paths that copy an audio stream and native audio adapters that
+use a vendor stream or socket. Unary native speech, such as Gemini text to
+speech, is tracked. If a vendor unexpectedly returns a stream, Magpie closes it
+and returns a sanitized 502 without forwarding stream data. Once tracking
+opens, Magpie does not fail over to a different provider or model. The routed
+`token-gateway/` calls do not enter local tracking.
 
 Provider replies do not create actual costs. A trusted receipt producer submits
 `usage_only`, `immediate_actual`, or `late_actual` with `magpie usage
 report-token-gateway`. The command reads one strict JSON observation on stdin.
-It requires the original operation and Invocation. Actuals also require the
-committed UsageEvent ID, both exact money tracks, and non-secret rate, FX, and
-provenance metadata. Immediate actuals use one CostEvent. Late actuals use one
-late event linked to the same UsageEvent. They share the actual-cost write key.
-Corrections use the correction RPC instead of another report key. The operator
-can resubmit the original observation without another vendor call. `pending` is
-a committed result, not a transport error.
+It requires the original operation and Invocation. JSON member names must match
+the documented snake_case spelling at every level. Duplicate members, unknown
+members, and trailing data are rejected. Usage accepts provider or receipt
+actual provenance, or internal provenance for internal work only.
+
+Actuals require the committed UsageEvent ID, both exact money tracks, and the
+required FX and provenance metadata. One track can be zero for an immediate
+actual. A late actual requires positive provider cost. An empty
+`channel_multiplier` leaves it unset. Immediate and late actuals share the
+actual-cost write key. A correction may include the replacement's
+`invocation_id` only if it matches the path. Magpie binds both forms to the same
+Invocation. The operator can resubmit the original observation without another
+vendor call. `pending` is a committed result, not a transport error.
 
 Free internal `count_tokens` uses the existing local estimator. It opens one
 Invocation and reports one internal UsageEvent with internal provenance and

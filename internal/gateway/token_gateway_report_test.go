@@ -24,6 +24,7 @@ type externalReportBFF struct {
 	mu        sync.Mutex
 	calls     []externalHTTPCall
 	denyOpen  bool
+	denyUsage bool
 	lateState string
 	note      func(string)
 }
@@ -49,6 +50,11 @@ func (f *externalReportBFF) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/token-gateway/invocations" && f.denyOpen {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"code":403,"reason":"PERMISSION_DENIED","error":"denied"}`)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/usage-events") && f.denyUsage {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"code":503,"error":"uncertain-test-detail"}`)
 		return
 	}
 	var input map[string]any

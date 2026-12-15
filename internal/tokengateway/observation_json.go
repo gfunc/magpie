@@ -1,8 +1,6 @@
 package tokengateway
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,17 +65,9 @@ func DecodeObservation(reader io.Reader) (Observation, error) {
 	if len(raw) == 0 || len(raw) > 1<<20 {
 		return Observation{}, errors.New("tokengateway: observation must be one JSON object of at most 1 MiB")
 	}
-	if err := rejectDuplicateMembers(raw); err != nil {
-		return Observation{}, err
-	}
 	var wire observationJSON
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
+	if err := decodeExactJSON(raw, &wire, nil); err != nil {
 		return Observation{}, fmt.Errorf("tokengateway: invalid observation: %w", err)
-	}
-	if err := requireJSONEOF(dec); err != nil {
-		return Observation{}, err
 	}
 	observation := Observation{Kind: ObservationKind(wire.Kind), OperationID: wire.OperationID, InvocationID: wire.InvocationID}
 	if !validOperationCorrelation(observation.OperationID, observation.InvocationID) {
@@ -161,67 +151,4 @@ func parseReportTime(value string) (*timestamppb.Timestamp, error) {
 		return nil, err
 	}
 	return timestamppb.New(parsed), nil
-}
-
-func rejectDuplicateMembers(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := walkJSONValue(dec); err != nil {
-		return fmt.Errorf("tokengateway: invalid observation: %w", err)
-	}
-	return requireJSONEOF(dec)
-}
-
-func walkJSONValue(dec *json.Decoder) error {
-	token, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := map[string]bool{}
-		for dec.More() {
-			keyToken, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return errors.New("object member name is not a string")
-			}
-			if seen[key] {
-				return fmt.Errorf("duplicate member %q", key)
-			}
-			seen[key] = true
-			if err := walkJSONValue(dec); err != nil {
-				return err
-			}
-		}
-		_, err = dec.Token()
-		return err
-	case '[':
-		for dec.More() {
-			if err := walkJSONValue(dec); err != nil {
-				return err
-			}
-		}
-		_, err = dec.Token()
-		return err
-	default:
-		return errors.New("unexpected JSON delimiter")
-	}
-}
-
-func requireJSONEOF(dec *json.Decoder) error {
-	if _, err := dec.Token(); err != io.EOF {
-		if err == nil {
-			return errors.New("tokengateway: trailing JSON data")
-		}
-		return fmt.Errorf("tokengateway: trailing JSON data: %w", err)
-	}
-	return nil
 }

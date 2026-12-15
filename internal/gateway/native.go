@@ -93,18 +93,18 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 	who := callerOf(r)
 	call := &Call{Time: start, From: provider.Chat, Agent: who.agent, Via: who.via, Provider: id, headers: headerLogOf(r.Context())}
 	usage.Saw(agentOf(r))
-	fail := func(code int, msg string) {
+	fail := func(w http.ResponseWriter, code int, msg string) {
 		call.Status, call.Error, call.Millis = code, msg, time.Since(start).Milliseconds()
 		writeError(w, provider.Chat, code, msg)
 		s.record(*call)
 	}
 	if k := access.Caller(r.Context()); nativeHeld(k) {
-		fail(http.StatusForbidden, fmt.Sprintf("The gateway key %q is held to some models, accounts or a spend limit, which magpie can't hold a vendor's own API to: use /v1/images/generations and /v1/videos, which pass on the vendor's own fields too", k.KeyName))
+		fail(w, http.StatusForbidden, fmt.Sprintf("The gateway key %q is held to some models, accounts or a spend limit, which magpie can't hold a vendor's own API to: use /v1/images/generations and /v1/videos, which pass on the vendor's own fields too", k.KeyName))
 		return
 	}
 	found, err := provider.Find(id)
 	if err != nil || !found.On() || found.DecideOnly() {
-		fail(http.StatusNotFound, fmt.Sprintf("magpie has no provider %q turned on", id))
+		fail(w, http.StatusNotFound, fmt.Sprintf("magpie has no provider %q turned on", id))
 		return
 	}
 	// on the account or key its agent is set to use (agentHeld)
@@ -114,7 +114,7 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if found.ServesNone() {
-		fail(http.StatusForbidden, fmt.Sprintf("%s is set to Select none, so it serves no chat model through the native route: use its Ark media paths where it has them, or /v1/images/generations and /v1/videos, which its media key may still serve", found.Name))
+		fail(w, http.StatusForbidden, fmt.Sprintf("%s is set to Select none, so it serves no chat model through the native route: use its Ark media paths where it has them, or /v1/images/generations and /v1/videos, which its media key may still serve", found.Name))
 		return
 	}
 	s.nativeAny(w, r, p, call, fail)
@@ -122,7 +122,7 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 
 // nativeArk is Ark's images and video tasks at their short paths, joined
 // to the key's base (/api/v3), as the route first served them.
-func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Provider, call *Call, fail func(int, string)) {
+func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Provider, call *Call, fail func(http.ResponseWriter, int, string)) {
 	start, path := call.Time, r.PathValue("path")
 	var body []byte
 	if r.Method == http.MethodPost {
@@ -134,25 +134,25 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 		dec := json.NewDecoder(bytes.NewReader(in))
 		dec.UseNumber() // a seed or an id goes as it came
 		if err := dec.Decode(&v); err != nil {
-			fail(http.StatusBadRequest, fmt.Sprintf("the request isn't JSON: %v", err))
+			fail(w, http.StatusBadRequest, fmt.Sprintf("the request isn't JSON: %v", err))
 			return
 		}
 		obj, _ := v.(map[string]any)
 		if obj == nil {
-			fail(http.StatusBadRequest, "the request is a JSON object, as Ark takes")
+			fail(w, http.StatusBadRequest, "the request is a JSON object, as Ark takes")
 			return
 		}
 		model, _ := obj["model"].(string)
 		call.Model = model
 		if msg, off := modelOff(p, model, p.ID+"/"+model); model != "" && off {
-			fail(http.StatusForbidden, msg)
+			fail(w, http.StatusForbidden, msg)
 			return
 		}
 		// as nativeAny's: one the user set to go unmasked goes as written
 		var hits maskHits
 		if !p.SkipsRedaction() {
 			if err := maskStrings(r.Context(), obj, &hits); err != nil { // fails closed
-				fail(maskStatus(err), err.Error())
+				fail(w, maskStatus(err), err.Error())
 				return
 			}
 			if hits.n > 0 {
@@ -165,6 +165,21 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	w, done := restoring(w)
 	defer done()
+	var tracked *trackedUnaryWriter
+	if r.Method == http.MethodPost && s.tokenGatewayReportIDs[p.ID] {
+		var err error
+		tracked, err = s.beginTrackedUnary(w, r, p.ID, call.Model, streamOf(body))
+		if err != nil {
+			code, msg := trackedStartError(err)
+			fail(w, code, msg)
+			return
+		}
+		if tracked != nil {
+			w = tracked
+			call.To = provider.Chat
+			defer tracked.finish(call, reportModelUsage, "")
+		}
+	}
 	// the model the body names, for its own proxy (Via) and the headers
 	// the user gave it (Sign)
 	ctx := s.metered(p.Via(provider.WithModel(r.Context(), p.ID, call.Model)), p, "")
@@ -174,7 +189,7 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	req, err := http.NewRequestWithContext(ctx, r.Method, at, bytes.NewReader(body))
 	if err != nil {
-		fail(http.StatusBadGateway, err.Error())
+		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if body != nil {
@@ -185,12 +200,15 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	stampUA(ctx, p, req.Header)
 	if err := p.Sign(ctx, req, provider.Chat, body); err != nil {
-		fail(http.StatusBadGateway, err.Error())
+		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	res, err := p.Do(s.client, req)
+	if tracked != nil {
+		res, err = tracked.checkVendorReply(res, err)
+	}
 	if err != nil {
-		fail(http.StatusBadGateway, fmt.Sprintf("%s didn't answer: %v", p.Name, err))
+		fail(w, http.StatusBadGateway, fmt.Sprintf("%s didn't answer: %v", p.Name, err))
 		return
 	}
 	defer res.Body.Close()
@@ -361,10 +379,10 @@ func nativeSniffed(proto provider.Protocol, path string) provider.Protocol {
 
 // nativeAny passes any request of the caller's to p's own API, at p's
 // host (nativeTarget), as it came.
-func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Provider, call *Call, fail func(int, string)) {
+func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Provider, call *Call, fail func(http.ResponseWriter, int, string)) {
 	start := call.Time
 	if !nativeKeyed(p) {
-		fail(http.StatusForbidden, fmt.Sprintf("%s isn't reached with an API key, so its own API isn't passed on: the native route serves a provider added with a key (a vendor's or your own), never a subscription's, a sign-in's or a plugin's account", p.Name))
+		fail(w, http.StatusForbidden, fmt.Sprintf("%s isn't reached with an API key, so its own API isn't passed on: the native route serves a provider added with a key (a vendor's or your own), never a subscription's, a sign-in's or a plugin's account", p.Name))
 		return
 	}
 	proto := nativeProto(p)
@@ -374,7 +392,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 	_, raw, _ := strings.Cut(rest, "/")
 	at, err := nativeTarget(p.Base(proto), raw, nativeQuery(r.URL.RawQuery))
 	if err != nil {
-		fail(http.StatusBadRequest, err.Error())
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var body []byte
@@ -399,7 +417,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 			}
 		}
 		if msg, off := modelOff(p, call.Model, p.ID+"/"+call.Model); call.Model != "" && off {
-			fail(http.StatusForbidden, msg)
+			fail(w, http.StatusForbidden, msg)
 			return
 		}
 		var hits maskHits
@@ -408,13 +426,13 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 			dec := json.NewDecoder(bytes.NewReader(body))
 			dec.UseNumber() // a seed or an id goes as it came
 			if err := dec.Decode(&v); err != nil || dec.More() {
-				fail(http.StatusUnsupportedMediaType, "Settings › Privacy masks what goes to a vendor, and magpie masks a JSON body only: this one isn't JSON, so nothing was sent. Send JSON, or set this provider to go unmasked")
+				fail(w, http.StatusUnsupportedMediaType, "Settings › Privacy masks what goes to a vendor, and magpie masks a JSON body only: this one isn't JSON, so nothing was sent. Send JSON, or set this provider to go unmasked")
 				return
 			}
 			// the value inside a list, so a lone string is masked as well
 			box := []any{v}
 			if err := maskStrings(r.Context(), box, &hits); err != nil { // fails closed
-				fail(maskStatus(err), err.Error())
+				fail(w, maskStatus(err), err.Error())
 				return
 			}
 			if hits.n > 0 {
@@ -423,7 +441,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 				enc := json.NewEncoder(&b)
 				enc.SetEscapeHTML(false)
 				if err := enc.Encode(v); err != nil {
-					fail(http.StatusBadRequest, err.Error())
+					fail(w, http.StatusBadRequest, err.Error())
 					return
 				}
 				body, masked = bytes.TrimSuffix(b.Bytes(), []byte("\n")), true
@@ -437,12 +455,26 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		w, done = restoring(w)
 		defer done()
 	}
+	var tracked *trackedUnaryWriter
+	if r.Method == http.MethodPost && s.tokenGatewayReportIDs[p.ID] {
+		streaming := streamOf(body) || strings.Contains(at.Path, ":streamGenerateContent") || at.Query().Get("alt") == "sse"
+		tracked, err = s.beginTrackedUnary(w, r, p.ID, call.Model, streaming)
+		if err != nil {
+			code, msg := trackedStartError(err)
+			fail(w, code, msg)
+			return
+		}
+		if tracked != nil {
+			w = tracked
+			defer tracked.finish(call, reportModelUsage, "")
+		}
+	}
 	// the model the body names, for its own proxy (Via) and the headers
 	// the user gave it (Sign)
 	ctx := s.metered(p.Via(provider.WithModel(r.Context(), p.ID, call.Model)), p, "")
 	req, err := http.NewRequestWithContext(ctx, r.Method, at.String(), bytes.NewReader(body))
 	if err != nil {
-		fail(http.StatusBadGateway, err.Error())
+		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	for k, vs := range r.Header {
@@ -452,12 +484,15 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	stampUA(ctx, p, req.Header)
 	if err := p.Sign(ctx, req, proto, body); err != nil {
-		fail(http.StatusBadGateway, err.Error())
+		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	res, err := p.Do(s.client, req)
+	if tracked != nil {
+		res, err = tracked.checkVendorReply(res, err)
+	}
 	if err != nil {
-		fail(http.StatusBadGateway, fmt.Sprintf("%s didn't answer: %v", p.Name, err))
+		fail(w, http.StatusBadGateway, fmt.Sprintf("%s didn't answer: %v", p.Name, err))
 		return
 	}
 	defer res.Body.Close()

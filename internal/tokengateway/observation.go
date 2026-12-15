@@ -138,11 +138,11 @@ func validateObservation(observation Observation) error {
 		if receipt.UsageEventID == "" || receipt.Cost == nil || receipt.Cost.GetUsageEventId() != receipt.UsageEventID {
 			return errors.New("tokengateway: actual receipt must name its committed UsageEvent")
 		}
-		if observation.Kind == ImmediateActual && receipt.BudgetPoolID != "" {
-			return errors.New("tokengateway: budget_pool_id is only for late actuals")
+		if observation.Kind == LateActual {
+			return validateLate(&gollmv1.ReportLateEventRequest{InvocationId: observation.InvocationID, BudgetPoolId: receipt.BudgetPoolID, Event: receipt.Cost})
 		}
-		if receipt.BudgetPoolID != "" && !validReference(receipt.BudgetPoolID, 126) {
-			return errors.New("tokengateway: invalid budget pool id")
+		if receipt.BudgetPoolID != "" {
+			return errors.New("tokengateway: budget_pool_id is only for late actuals")
 		}
 		return validateCost(receipt.Cost, false)
 	default:

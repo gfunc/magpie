@@ -1,6 +1,28 @@
 package tokengateway
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestLoadReviewRejectsCaseVariantFields(t *testing.T) {
+	managed := `{"mode":"managed","iam_token_url":"https://iam.example/oauth/token","client_id":"sa:1","secret_file":"/run/secrets/sa","audience":"app:2","gollm_grpc_addr":"gollm.example:443"`
+	external := `{"mode":"external","iam_token_url":"https://iam.example/oauth/token","client_id":"extapp:7","secret_file":"/run/secrets/ext","audience":"app:2","bff_origin":"https://bff.example","scope":["gollm:UseModelSet@gollm::model_set/demo"]`
+	for _, tc := range []struct{ key, base, value string }{
+		{"BFF_Origin", managed, `""`},
+		{"Scope", managed, `[]`},
+		{"Report_Provider_IDs", managed, `[]`},
+		{"Gollm_GRPC_Addr", external, `""`},
+		{"Mode", managed, `"managed"`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.base+`,"`+tc.key+`":`+tc.value+`}`))
+			if err == nil || !strings.Contains(err.Error(), `unknown field "`+tc.key+`"`) {
+				t.Errorf("Load did not reject %q as an unknown field: %v", tc.key, err)
+			}
+		})
+	}
+}
 
 func TestLoadRejectsCrossModeFieldsWhenEmpty(t *testing.T) {
 	managed := `{"mode":"managed","iam_token_url":"https://iam.example/oauth/token","client_id":"sa:1","secret_file":"/run/secrets/sa","audience":"app:2","gollm_grpc_addr":"gollm.example:443"`

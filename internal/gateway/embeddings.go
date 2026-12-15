@@ -15,6 +15,7 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/tokengateway"
+	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -263,6 +264,16 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		side.masked(masked)
 		defer func() { noted(call.Provider, went) }()
 	}
+	var tracked *trackedUnaryWriter
+	var inputUnit string
+	usageKind := reportModelUsage
+	switch operation {
+	case "embeddings":
+		usageKind = gollmv1.UsageKind_USAGE_KIND_EMBEDDING
+	case "rerank":
+		usageKind = gollmv1.UsageKind_USAGE_KIND_RERANK
+	}
+	defer func() { tracked.finish(&call, usageKind, inputUnit) }()
 	for i, c := range tries {
 		last := i == len(tries)-1
 		call.Provider, went = c.p.ID, c.model
@@ -307,7 +318,29 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			s.record(call)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), retrieveTimeout)
+		st, streams := req.(streamedRetrieval)
+		streams = streams && st.streams() && nat == nil
+		if s.tokenGatewayReportIDs[c.p.ID] {
+			streaming := streams || nat != nil && nat.streaming || ctype == "application/json" && streamOf(out)
+			if a, ok := req.(*audioForm); ok {
+				streaming = streaming || a.stream
+			}
+			tracked, err = s.beginTrackedUnary(w, r, c.p.ID, c.model, streaming)
+			if err != nil {
+				call.Status, call.Error = trackedStartError(err)
+				refusal := errors.New(call.Error)
+				tried(call.Status, refusal)
+				side.end(c.p, c.model, call.Status, refusal, Usage{})
+				writeError(w, provider.Chat, call.Status, call.Error)
+				s.record(call)
+				return
+			}
+			w = tracked
+			if nat != nil {
+				inputUnit = nat.inputUnit
+			}
+		}
+		ctx, cancel := context.WithTimeout(tracked.vendorContext(r.Context()), retrieveTimeout)
 		// the headers the user gave the model
 		ctx = provider.WithModel(ctx, c.p.ID, c.model)
 		// asked by its id: a retrieval body never carries an upstream name
@@ -320,7 +353,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		var code int
 		var res *http.Response // a streamed answer, not read yet
 		var natIn, natOut int
-		if st, ok := req.(streamedRetrieval); ok && st.streams() && nat == nil {
+		if streams {
 			res, b, got, code, err = s.retrieveOpen(ctx, c.p, provider.Chat, base+path, ctype, "", out)
 		} else if nat != nil {
 			// whole, then put in the client's shape
@@ -344,7 +377,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 		tried(code, err)
 		call.Millis = time.Since(start).Milliseconds()
-		if err != nil && !last && r.Context().Err() == nil {
+		if err != nil && tracked == nil && !last && r.Context().Err() == nil {
 			skipped = append(skipped, c.label()+": "+err.Error())
 			continue
 		}
@@ -497,6 +530,7 @@ func (s *Server) retrieveOpenSigned(ctx context.Context, p provider.Provider, pr
 		return nil, nil, "", 502, err
 	}
 	res, err := p.Do(s.client, req)
+	res, err = trackedVendor(ctx, p.ID).checkVendorReply(res, err)
 	heardReply(ctx, p, res)
 	if err != nil {
 		if ctx.Err() != nil {

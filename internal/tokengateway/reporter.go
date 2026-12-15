@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
+	"google.golang.org/protobuf/proto"
 )
 
 // Reporter is the typed usage and cost reporting boundary. The managed and
@@ -31,17 +32,20 @@ func validateInvocationID(id string) error {
 }
 
 func validOpaqueID(id string, max int) bool {
-	if len(id) == 0 || len(id) > max || id[0] < 'A' && id[0] > 'Z' && id[0] < 'a' && id[0] > 'z' && (id[0] < '0' || id[0] > '9') {
+	if id == "" || len(id) > max || !asciiAlphanumeric(id[0]) {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := 1; i < len(id); i++ {
 		c := id[i]
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
-			continue
+		if !asciiAlphanumeric(c) && c != '.' && c != '_' && c != '-' {
+			return false
 		}
-		return false
 	}
 	return true
+}
+
+func asciiAlphanumeric(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
 func validReference(value string, max int) bool {
@@ -109,16 +113,13 @@ func validateUsage(draft *gollmv1.UsageEventDraft) error {
 		draft.GetOutcome() == gollmv1.RequestOutcome_REQUEST_OUTCOME_PENDING {
 		return errors.New("tokengateway: usage kind and terminal outcome are required")
 	}
-	if draft.GetProvenance() == gollmv1.UsageProvenance_USAGE_PROVENANCE_UNSPECIFIED || draft.GetProvenance() == gollmv1.UsageProvenance_USAGE_PROVENANCE_ESTIMATE ||
-		draft.GetProvenance() == gollmv1.UsageProvenance_USAGE_PROVENANCE_GATEWAY_ESTIMATED {
-		return errors.New("tokengateway: measured usage provenance is required")
-	}
+	provenance := draft.GetProvenance()
 	if draft.GetKind() == gollmv1.UsageKind_USAGE_KIND_INTERNAL {
-		if draft.GetProvenance() != gollmv1.UsageProvenance_USAGE_PROVENANCE_INTERNAL {
+		if provenance != gollmv1.UsageProvenance_USAGE_PROVENANCE_INTERNAL {
 			return errors.New("tokengateway: internal usage needs internal provenance")
 		}
-	} else if draft.GetProvenance() == gollmv1.UsageProvenance_USAGE_PROVENANCE_INTERNAL {
-		return errors.New("tokengateway: only internal work uses internal provenance")
+	} else if provenance != gollmv1.UsageProvenance_USAGE_PROVENANCE_PROVIDER_ACTUAL && provenance != gollmv1.UsageProvenance_USAGE_PROVENANCE_RECEIPT_ACTUAL {
+		return errors.New("tokengateway: measured usage provenance is required")
 	}
 	if draft.GetOccurredAt() == nil || !draft.GetOccurredAt().IsValid() {
 		return errors.New("tokengateway: usage occurred_at is required")
@@ -158,13 +159,13 @@ func validateCost(draft *gollmv1.CostEventDraft, replacement bool) error {
 	if err := validateMoney(draft.GetTenantCharge()); err != nil {
 		return err
 	}
-	if !replacement && !validDecimal(draft.GetProviderCost().GetReportingAmount(), true) {
-		return errors.New("tokengateway: actual provider cost must be positive")
+	if !replacement && decimalZero(draft.GetProviderCost().GetReportingAmount()) && decimalZero(draft.GetTenantCharge().GetReportingAmount()) {
+		return errors.New("tokengateway: actual cost needs a nonzero money track")
 	}
 	if err := validateRateCards(draft.GetProviderRateCardId(), draft.GetTenantRateCardId()); err != nil {
 		return err
 	}
-	if !validDecimal(draft.GetChannelMultiplier(), false) {
+	if m := draft.GetChannelMultiplier(); m != "" && (!validDecimal(m, false) || strings.HasPrefix(m, "-") && !decimalZero(m)) {
 		return errors.New("tokengateway: channel_multiplier must be an exact non-negative decimal")
 	}
 	if draft.GetProvenance() != gollmv1.CostProvenance_COST_PROVENANCE_PROVIDER_ACTUAL && draft.GetProvenance() != gollmv1.CostProvenance_COST_PROVENANCE_RECEIPT_ACTUAL {
@@ -239,10 +240,11 @@ func validDecimal(value string, positive bool) bool {
 	if digits == 0 || strings.HasPrefix(value, "-.") || strings.HasPrefix(value, ".") || strings.HasSuffix(value, ".") {
 		return false
 	}
-	if positive {
-		return strings.Trim(value, "-0.") != ""
-	}
-	return true
+	return !positive || !decimalZero(value)
+}
+
+func decimalZero(value string) bool {
+	return strings.Trim(value, "-0.") == ""
 }
 
 func validateLate(request *gollmv1.ReportLateEventRequest) error {
@@ -255,7 +257,13 @@ func validateLate(request *gollmv1.ReportLateEventRequest) error {
 	if request.GetBudgetPoolId() != "" && !validReference(request.GetBudgetPoolId(), 126) {
 		return errors.New("tokengateway: invalid budget pool id")
 	}
-	return validateCost(request.GetEvent(), false)
+	if err := validateCost(request.GetEvent(), false); err != nil {
+		return err
+	}
+	if !validDecimal(request.GetEvent().GetProviderCost().GetReportingAmount(), true) {
+		return errors.New("tokengateway: late actual provider cost must be positive")
+	}
+	return nil
 }
 
 func validateBatch(request *gollmv1.BatchReportEventsRequest) error {
@@ -281,24 +289,28 @@ func validateBatch(request *gollmv1.BatchReportEventsRequest) error {
 	return nil
 }
 
-func validateCorrection(request *gollmv1.CorrectCostEventRequest) error {
+func normalizeCorrection(request *gollmv1.CorrectCostEventRequest) (*gollmv1.CorrectCostEventRequest, error) {
 	if request == nil {
-		return errors.New("tokengateway: correction is required")
+		return nil, errors.New("tokengateway: correction is required")
 	}
 	if err := validateInvocationID(request.GetInvocationId()); err != nil {
-		return err
+		return nil, err
 	}
 	if request.GetOriginalEventId() == "" {
-		return errors.New("tokengateway: original_event_id is required")
+		return nil, errors.New("tokengateway: original_event_id is required")
 	}
 	replacement := request.GetReplacement()
 	if replacement == nil {
-		return errors.New("tokengateway: correction replacement is required")
+		return nil, errors.New("tokengateway: correction replacement is required")
+	}
+	id := replacement.GetInvocationId()
+	if id != "" && id != request.GetInvocationId() {
+		return nil, errors.New("tokengateway: replacement invocation_id must match the correction invocation_id")
 	}
 	if replacement.GetId() != "" || replacement.GetReporterPrincipal() != "" || replacement.GetIdempotencyKey() != "" ||
 		replacement.GetCreateTime() != nil || replacement.GetReversesEventId() != "" || replacement.GetCorrectionId() != "" ||
-		replacement.GetInvocationId() != "" || replacement.GetUsageEventId() != "" || replacement.GetKind() != gollmv1.CostKind_COST_KIND_UNSPECIFIED {
-		return errors.New("tokengateway: correction replacement carries server-owned fields")
+		replacement.GetUsageEventId() != "" || replacement.GetKind() != gollmv1.CostKind_COST_KIND_UNSPECIFIED {
+		return nil, errors.New("tokengateway: correction replacement carries server-owned fields")
 	}
 	draft := &gollmv1.CostEventDraft{
 		UsageEventId:                  "replacement",
@@ -314,7 +326,14 @@ func validateCorrection(request *gollmv1.CorrectCostEventRequest) error {
 		Components:                    replacement.GetComponents(),
 		Provenance:                    replacement.GetProvenance(),
 	}
-	return validateCost(draft, true)
+	if err := validateCost(draft, true); err != nil {
+		return nil, err
+	}
+	if id != request.GetInvocationId() {
+		request = proto.CloneOf(request)
+		request.Replacement.InvocationId = request.GetInvocationId()
+	}
+	return request, nil
 }
 
 func validateReconcile(request *gollmv1.ReconcileInvocationRequest) error {

@@ -174,7 +174,7 @@ func (sp *speechRequest) volcSpeech(p provider.Provider, resource string) (*vend
 		params["additions"] = string(add)
 	}
 	body, _ := json.Marshal(map[string]any{"req_params": params})
-	return &vendorAsk{url: openSpeechRoot + "/api/v3/plan/tts/unidirectional", body: body, proto: provider.Chat,
+	return &vendorAsk{url: openSpeechRoot + "/api/v3/plan/tts/unidirectional", body: body, proto: provider.Chat, streaming: true,
 		sign: volcSign(p, resource),
 		answer: func(_ context.Context, b []byte) ([]byte, string, int, int, error) {
 			out, words, err := volcSpeechAudio(b)
@@ -399,7 +399,7 @@ func (a *audioForm) volcTranscription(p provider.Provider, resource string) (*ve
 		"request": map[string]any{"model_name": "bigmodel", "enable_itn": true, "enable_punc": true},
 	})
 	at := "ws" + strings.TrimPrefix(openSpeechRoot, "http") + "/api/v3/plan/sauc/bigmodel_nostream"
-	return &vendorAsk{url: at, proto: provider.Chat,
+	return &vendorAsk{url: at, proto: provider.Chat, streaming: true,
 		exchange: func(ctx context.Context, client *http.Client) ([]byte, int, error) {
 			return sauExchange(ctx, client, at, volcSign(p, resource), full, audio)
 		},

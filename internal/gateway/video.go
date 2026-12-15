@@ -1290,18 +1290,30 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		skipped []string
 	)
 	var heard heardHeaders
+	var tracked *trackedUnaryWriter
+	defer func() { tracked.finish(&call, reportModelUsage, "") }()
 	for i, m := range tries {
 		model = m.Model
 		at := time.Now()
+		tracked, err = s.beginTrackedUnary(w, r, m.Provider.ID, model, s.tokenGatewayReportIDs[m.Provider.ID] && streamOf(inputBody))
+		if err != nil {
+			code, msg := trackedStartError(err)
+			side.end(m.Provider, model, code, errors.New(msg), Usage{})
+			fail(code, msg)
+			return
+		}
+		if tracked != nil {
+			w = tracked
+		}
 		heard.put(nil)
-		tryCtx := withReplySink(ctx, m.Provider.ID, heard.put)
+		tryCtx := withReplySink(tracked.vendorContext(ctx), m.Provider.ID, heard.put)
 		v, code, err = s.startVideo(tryCtx, memberOn(r, g, m), m.Provider, m.Model, f)
 		p, call.Provider = v.p, v.p.ID
 		side.tryAt(candidateOf(v.p, m.Model), at)(code, err)
 		// a group's next member is asked as a chat's would be: while this
 		// one can't make videos, its vendor fails, is out of quota or
 		// doesn't serve the model; a refusal of the request is the request's
-		if err == nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryable(code, []byte(err.Error())) {
+		if err == nil || tracked != nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryable(code, []byte(err.Error())) {
 			break
 		}
 		skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())

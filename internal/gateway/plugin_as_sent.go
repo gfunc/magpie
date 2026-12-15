@@ -244,6 +244,12 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 // agent's request as sent: body and the agent's headers (asSentHeader) as
 // they came, and magpie's for the plugin.
 func (s *Server) forwardAsSent(ctx context.Context, p provider.Provider, to provider.Protocol, path string, body []byte, in http.Header) (*http.Response, error) {
+	tracked := trackedVendor(ctx, p.ID)
+	if tracked != nil {
+		if err := tracked.checkVendorRequest(strings.Contains(path, ":streamGenerateContent") || streamOf(body)); err != nil {
+			return nil, err
+		}
+	}
 	ctx = s.metered(p.Via(ctx), p, "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Base(to)+path, nil)
 	if err != nil {
@@ -278,7 +284,7 @@ func (s *Server) forwardAsSent(ctx context.Context, p provider.Provider, to prov
 	}
 	sentUp(ctx, len(body), len(body))
 	res, err := p.Do(s.client, saidBody(p, req, body))
-	return gotDown(ctx, res), err
+	return tracked.checkVendorReply(gotDown(ctx, res), err)
 }
 
 // saidBody is req, to a plugin's provider, saying body is what it was made

@@ -107,9 +107,9 @@ immutable configuration loaded at startup from the file named by
 `gollm_grpc_addr`. External mode requires `bff_origin` and `scope`, and refuses
 `gollm_grpc_addr`. External `client_id` has the form `extapp:<positive
 Application ID>`. Unknown fields, cross-mode fields, and unsupported modes are
-refused. Public endpoints require HTTPS. Plaintext is limited to the owned
-private test network. Without the variable, the feature is off and no
-token-gateway client is created.
+refused. JSON member names are case sensitive. Public endpoints require HTTPS.
+Plaintext is limited to the owned private test network. Without the variable,
+the feature is off and no token-gateway client is created.
 
 External scope contains 1-16 distinct canonical permissions. Model routing
 accepts `InvokeModelDeployment`, `UseModelSet`, and `ConsumeBudgetPool`.
@@ -118,8 +118,9 @@ Reporting also accepts `ReportUsageEvent`, `ReportCostEvent`, `ViewInvocation`,
 exact gollm resource shapes. Scope literals contain only printable ASCII. The
 client sorts permissions before the grant. Supplier-cost reads and unrelated
 finance actions are not accepted. Only external mode accepts
-`report_provider_ids`. It contains distinct local provider IDs whose unary calls
-are reported. Cross-mode members are refused even when explicitly empty.
+`report_provider_ids`. It contains distinct local provider IDs for the
+[tracked routes](gateway-routing.md#reporting-and-receipts). Cross-mode fields
+are refused even when explicitly empty.
 
 IAM owns service-account and external Application credentials and proof
 issuance. The `secret_file` value is a path, not a secret in configuration JSON.
@@ -138,11 +139,10 @@ The secret and cached proof never enter `providers.json`, `logins.json`,
 keep their existing paths, formats, permissions, and owners. `usage.jsonl`
 remains local history, not a report queue. Magpie does not derive IAM identity
 from a local caller key or send provider account data to IAM, BFF, or gollm.
-Only the original local provider receives its own key. The existing local
-provider and account paths described on this page are unchanged. External
-reporter drafts reject provider credentials, local key names and fingerprints,
-identity fields, and server-owned correction fields before proof acquisition or
-network I/O.
+Only the original local provider receives its own key. Providers outside
+`report_provider_ids` do not enter local reporting. External reporter drafts
+reject provider credentials, local key names and fingerprints, identity fields,
+and server-owned correction fields before proof acquisition or network I/O.
 
 This M2b path adds reporting and receipt observation. It does not add managed or
 external model streaming, a receipt listener, automatic catch-up, an outbox,

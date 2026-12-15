@@ -117,10 +117,11 @@ func (c *managedClient) Batch(ctx context.Context, request *gollmv1.BatchReportE
 }
 
 func (c *managedClient) Correct(ctx context.Context, request *gollmv1.CorrectCostEventRequest, key string) (*gollmv1.CorrectCostEventResponse, error) {
-	if err := validateCorrection(request); err != nil {
+	request, err := normalizeCorrection(request)
+	if err != nil {
 		return nil, err
 	}
-	ctx, err := c.withWrite(ctx, key)
+	ctx, err = c.withWrite(ctx, key)
 	if err != nil {
 		return nil, err
 	}

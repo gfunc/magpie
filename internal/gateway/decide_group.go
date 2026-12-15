@@ -238,8 +238,10 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		defer func() { noted(call.Provider, went) }()
 	}
 	var skipped []string
+	var tracked *trackedUnaryWriter
+	defer func() { tracked.finish(&call, reportModelUsage, "") }()
 	for i, c := range cs {
-		last := i == len(cs)-1
+		last := i == len(cs)-1 || s.tokenGatewayReportIDs[c.p.ID]
 		at := time.Now()
 		went = c.model
 		var keyID, keyName string
@@ -262,9 +264,21 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 				}
 			})
 		}
-		d, err := s.postDecideSent(r.Context(), c.p, c.model, withModel(body, c.model))
-		status, b, header := d.status, d.answer, d.header
 		call.Provider = c.p.ID
+		var err error
+		tracked, err = s.beginTrackedUnary(w, r, c.p.ID, c.model, s.tokenGatewayReportIDs[c.p.ID] && streamOf(body))
+		if err != nil {
+			call.Status, call.Error = trackedStartError(err)
+			last = true
+			tried(call.Status, call.Error, "", nil, Usage{})
+			writeError(w, provider.Chat, call.Status, call.Error)
+			return
+		}
+		if tracked != nil {
+			w = tracked
+		}
+		d, err := s.postDecideSent(tracked.vendorContext(r.Context()), c.p, c.model, withModel(body, c.model))
+		status, b, header := d.status, d.answer, d.header
 		if err != nil {
 			fail, rest := failOther, (*Rest)(nil)
 			var tooMany *errRPM
@@ -455,6 +469,9 @@ func (s *Server) askDecideTries(wait time.Duration, cs []candidate, intents []st
 		if v, err = s.askJev(context.WithValue(ctx, decideSeat{}, c), wait, c.p, c.model, intents, prev, effort, text); err == nil {
 			servedCandidate(c, 0)
 			return v, nil
+		}
+		if s.tokenGatewayReportIDs[c.p.ID] {
+			return v, err
 		}
 		if errors.As(err, new(intentFailed)) || errors.As(err, new(effortFailed)) {
 			// it answered, declining one question: the other's answer

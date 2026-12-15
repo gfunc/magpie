@@ -205,6 +205,75 @@ func TestUsageReportTokenGatewayUsageReplayNeedsNoVendor(t *testing.T) {
 	}
 }
 
+func TestUsageReportTokenGatewayReviewExactJSON(t *testing.T) {
+	for _, tc := range []struct{ name, old, replacement, unknown string }{
+		{"top_level", `"kind":"usage_only"`, `"KIND":"usage_only"`, "KIND"},
+		{"case_pair", `"kind":"usage_only"`, `"kind":"late_actual","KIND":"usage_only"`, "KIND"},
+		{"usage", `"occurred_at":`, `"Occurred_At":`, "Occurred_At"},
+		{"quantity", `"unit":`, `"Unit":`, "Unit"},
+		{"actual", `"usage_event_id":`, `"Usage_Event_Id":`, "Usage_Event_Id"},
+		{"provider_money", `"fx_rate":`, `"FX_RATE":`, "FX_RATE"},
+		{"tenant_money", `"tenant_charge":{"fx_at":`, `"tenant_charge":{"Fx_At":`, "Fx_At"},
+		{"exact_duplicate", `"kind":"usage_only"`, `"kind":"late_actual","\u006bind":"usage_only"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := writeCLIReportConfig(t)
+			var observation map[string]any
+			switch tc.name {
+			case "actual", "provider_money", "tenant_money":
+				observation = cliActual("immediate_actual")
+			default:
+				observation = cliUsage()
+			}
+			raw, err := json.Marshal(observation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := strings.Replace(string(raw), tc.old, tc.replacement, 1)
+			if input == string(raw) {
+				t.Fatalf("test did not replace %q", tc.old)
+			}
+			out, err := runCLIReport(t, input)
+			want := `unknown field "` + tc.unknown + `"`
+			if tc.unknown == "" {
+				want = `duplicate member "kind"`
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || len(peer.snapshot()) != 0 || out != "" {
+				t.Errorf("noncanonical observation: output=%q error=%v BFF=%d; want %q before reporting", out, err, len(peer.snapshot()), want)
+			}
+		})
+	}
+}
+
+func TestUsageReportTokenGatewayReviewReceiptEdges(t *testing.T) {
+	for _, kind := range []string{"immediate_actual", "late_actual"} {
+		t.Run(kind, func(t *testing.T) {
+			peer := writeCLIReportConfig(t)
+			obs := cliActual(kind)
+			actual := obs["actual"].(map[string]any)
+			actual["provider_cost"] = cliMoney("0")
+			delete(actual, "channel_multiplier")
+			out, err := runCLIReport(t, obs)
+			calls := peer.snapshot()
+			if kind == "late_actual" {
+				if err == nil || len(calls) != 0 {
+					t.Errorf("zero provider late actual: output=%q error=%v BFF=%d", out, err, len(calls))
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out, "ce_1") || len(calls) != 1 || !strings.HasSuffix(calls[0].path, "/cost-events") {
+				t.Errorf("tenant-only immediate actual without multiplier: output=%q error=%v BFF=%d", out, err, len(calls))
+			}
+		})
+	}
+	peer := writeCLIReportConfig(t)
+	obs := cliUsage()
+	obs["usage"].(map[string]any)["provenance"] = "USAGE_PROVENANCE_ADJUSTMENT"
+	if out, err := runCLIReport(t, obs); err == nil || len(peer.snapshot()) != 0 {
+		t.Errorf("adjustment observation: output=%q error=%v BFF=%d; want local refusal", out, err, len(peer.snapshot()))
+	}
+}
+
 func TestUsageReportTokenGatewayRejectsInvalidInput(t *testing.T) {
 	cases := map[string]any{
 		"unknown member": func() any {

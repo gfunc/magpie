@@ -1,10 +1,8 @@
 package tokengateway
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
@@ -69,25 +67,9 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("tokengateway: read config: %w", err)
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	var cfg Config
-	if err := dec.Decode(&cfg); err != nil {
+	cfg := Config{present: make(map[string]bool)}
+	if err := decodeExactJSON(raw, &cfg, cfg.present); err != nil {
 		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return Config{}, errors.New("tokengateway: parse config: trailing data")
-		}
-		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return Config{}, fmt.Errorf("tokengateway: parse config: %w", err)
-	}
-	cfg.present = make(map[string]bool, len(fields))
-	for name := range fields {
-		cfg.present[name] = true
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err

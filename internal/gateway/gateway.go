@@ -2950,6 +2950,9 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 	// the names in force, read at most once however many candidates are
 	// counted, and not at all where there are none
 	wires := sync.OnceValue(func() map[string]string { return settings.Shared().Wires() })
+	var tracked *trackedUnaryWriter
+	call := Call{Time: time.Now(), From: provider.Anthropic}
+	defer func() { tracked.finish(&call, reportModelUsage, "") }()
 	for i, c := range counts {
 		// xAI's own API checks the tools and messages counted as it
 		// checks a turn's (xai_body.go, #3392)
@@ -2959,20 +2962,32 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 		counted = deepseekReplayedCardsOut(c.p, provider.Anthropic, counted)
 		// asked in Messages as it came, with the agent's own Accept
 		// (accept_as_sent.go, #8954)
-		res, err := s.forward(withAgentAccept(r.Context()), c.p, provider.Anthropic, model, "/v1/messages/count_tokens", counted, r.Header)
+		if s.tokenGatewayReportIDs[c.p.ID] {
+			var err error
+			tracked, err = s.beginTrackedUnary(w, r, c.p.ID, model, streamOf(counted))
+			if err != nil {
+				code, msg := trackedStartError(err)
+				writeError(w, provider.Anthropic, code, msg)
+				return
+			}
+			w = tracked
+		}
+		call.Status = http.StatusBadGateway
+		res, err := s.forward(withAgentAccept(tracked.vendorContext(r.Context())), c.p, provider.Anthropic, model, "/v1/messages/count_tokens", counted, r.Header)
 		if tooMany := (*errRPM)(nil); errors.As(err, &tooMany) {
 			break // its minute filled since: nobody rests, the estimate answers
 		}
 		if err != nil {
 			if r.Context().Err() == nil {
 				s.restAfter(c, http.StatusBadGateway, nil, []byte(err.Error()))
-				if i+1 < len(counts) {
+				if tracked == nil && i+1 < len(counts) {
 					continue
 				}
 			}
 			writeError(w, provider.Anthropic, 502, nameOnce(c.p, err.Error()))
 			return
 		}
+		call.Status = res.StatusCode
 		if res.StatusCode >= 400 {
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			res.Body.Close()
@@ -2981,7 +2996,7 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 			}
 			if res.StatusCode == http.StatusTooManyRequests {
 				s.restAfter(c, res.StatusCode, res.Header, b)
-				if i+1 < len(counts) {
+				if tracked == nil && i+1 < len(counts) {
 					continue
 				}
 			}
@@ -2994,7 +3009,18 @@ func (s *Server) countOn(w http.ResponseWriter, r *http.Request, p provider.Prov
 		passReplyHeaders(w.Header(), c.p, res)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(res.StatusCode)
-		io.Copy(w, res.Body)
+		if tracked == nil {
+			io.Copy(w, res.Body)
+		} else {
+			if _, err := io.Copy(w, res.Body); err != nil {
+				call.Status = http.StatusBadGateway
+				tracked.replaceReply(provider.Anthropic, call.Status, "tracked token count was cut off")
+				return
+			}
+			if count := topGet(tracked.body.Bytes(), "input_tokens").Int(); count > 0 {
+				call.Usage.Input = int(count)
+			}
+		}
 		return
 	}
 	req, err := parseAnthropic(body)
@@ -4775,25 +4801,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			budgetLet()
 		}
 	}()
-	if s.tokenGatewayReportIDs[p.ID] && !isGroup {
-		if streams {
-			call.Status, call.Error = http.StatusBadRequest, "tracked provider streaming is not supported in this build"
-			writeError(w, from, call.Status, call.Error)
-			turnedAway()
-			return
-		}
-		operation, err := s.openTrackedUnary(r.Context(), p.ID, model)
-		if err != nil {
-			call.Status, call.Error = reportStatus(err), "token gateway reporting denied"
-			writeError(w, from, call.Status, call.Error)
-			turnedAway()
-			return
-		}
-		tracked := newTrackedUnaryWriter(w)
-		w = tracked
-		defer tracked.release()
-		defer tracked.commitUsage(r.Context(), operation, &call, ownCaller(r))
-	}
+	var tracked *trackedUnaryWriter
+	defer func() { tracked.finish(&call, reportModelUsage, "") }()
 	for i := 0; i < len(cands); i++ {
 		if failedRow != nil {
 			failedRow()
@@ -4812,6 +4821,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			convoLeave = nil
 		}
 		c := cands[i]
+		if tracked != nil && (tracked.rejected.Load() != 0 || !tracked.allows(c.p.ID, c.model)) {
+			if call.Status < 400 {
+				call.Status, call.Error = http.StatusServiceUnavailable, "tracked provider did not complete the request"
+			}
+			writeError(w, from, call.Status, call.Error)
+			break
+		}
 		if q, ok := provider.Readdressed(c.p); ok {
 			// a Remote magpie saved at another address since the
 			// request read it is asked there, a retry of it too
@@ -5142,7 +5158,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				break
 			}
 		}
-		if !autoReset && c.onCredits() {
+		tracking := s.tokenGatewayReportIDs[c.p.ID]
+		if tracking && (streams || c.p.Account != nil && (c.p.Account.Stream || c.p.Account.Agent == "claude" || unaryCompact(r))) {
+			call.Status, call.Error = http.StatusBadRequest, errTrackedStream.Error()
+			failTo(w, kept, from, call.Status, call.Error)
+			turnedAway()
+			return
+		}
+		if !tracking && !autoReset && c.onCredits() {
 			// going to the account on its credits, its week used up: a
 			// reset it spends by itself when the week runs out goes
 			// first (resetBeforeCredits)
@@ -5798,6 +5821,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				laneErr = err
 			}
 			if err == nil {
+				if tracking && tracked == nil {
+					tracked, err = s.beginTrackedUnary(w, r, c.p.ID, c.model, false)
+					if err != nil {
+						release()
+						stop()
+						call.Status, call.Error = trackedStartError(err)
+						writeError(w, from, call.Status, call.Error)
+						turnedAway()
+						return
+					}
+					w, hw.w = tracked, tracked
+				}
 				if queued > 0 {
 					s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1].Queued = queued })
 				}
@@ -5807,7 +5842,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					defer release()
 					defer hw.watch()()
 					defer notePhase(ctx, "upstream")()
-					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
+					call.Status, call.Error = s.attempt(hw, r.WithContext(tracked.vendorContext(ctx)), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
 			stop()
@@ -8128,8 +8163,14 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// a Copilot account's sealed reasoning back on the tool turns it came
 	// with (copilot_opaque.go)
 	body = withCopilotOpaque(p, to, body)
-	// DeepSeek's own API: inline images it holds for this key named by
-	// file id, uploaded once (deepseek_files.go)
+	tracked := trackedVendor(ctx, p.ID)
+	if tracked != nil {
+		streaming := strings.Contains(path, ":streamGenerateContent") || streamOf(body)
+		if err := tracked.checkVendorRequest(streaming && !p.AsksWhole() || p.FactoryGemini() || to == provider.CodeAssist); err != nil {
+			return nil, err
+		}
+	}
+	// DeepSeek's own API: inline images it holds for this key named by file id.
 	body, byFile := s.withDeepSeekFiles(reqCtx, p, to, path, body)
 	// under the byte cap the provider refused a larger request over,
 	// its oldest images left out (body_cap.go)
@@ -8523,11 +8564,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		}
 		sentUp(ctx, n, len(body))
 		res, err := p.Do(s.client, r)
-		return gotDown(ctx, res), err
+		return tracked.checkVendorReply(gotDown(ctx, res), err)
 	}
 	res, err := p.Do(s.client, saidBody(p, req, body))
-	// what comes back is counted as it is read, as what went is (#4456)
-	res = gotDown(ctx, res)
+	res, err = tracked.checkVendorReply(gotDown(ctx, res), err)
 	if dict != nil {
 		// a body the other magpie couldn't decode goes again whole
 		res, err = dict.after(req, res, err, again)

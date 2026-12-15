@@ -856,15 +856,27 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			skipped []string
 		)
 		var heard heardHeaders
+		var tracked *trackedUnaryWriter
+		defer func() { tracked.finish(&call, reportModelUsage, "") }()
 		for i, m := range tries {
 			call.Provider, model = m.Provider.ID, m.Model
+			tracked, err = s.beginTrackedUnary(w, r, m.Provider.ID, model, s.tokenGatewayReportIDs[m.Provider.ID] && streamOf(inputBody))
+			if err != nil {
+				code, msg := trackedStartError(err)
+				side.end(m.Provider, model, code, errors.New(msg), Usage{})
+				fail(code, msg)
+				return
+			}
+			if tracked != nil {
+				w = tracked
+			}
 			heard.put(nil)
-			tryCtx := withReplySink(ctx, m.Provider.ID, heard.put)
+			tryCtx := withReplySink(tracked.vendorContext(ctx), m.Provider.ID, heard.put)
 			drew, out, code, capBack, err = s.drawOnAccounts(tryCtx, memberOn(r, g, m), m.Provider, m.Model, d)
 			// a group's next member is asked as a chat's would be: while
 			// this one's vendor fails, is out of quota or doesn't serve the
 			// model; a refusal of the request itself is the request's
-			if err == nil || ctx.Err() != nil || i+1 == len(tries) || !retryable(code, []byte(err.Error())) {
+			if err == nil || tracked != nil || ctx.Err() != nil || i+1 == len(tries) || !retryable(code, []byte(err.Error())) {
 				break
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
@@ -1602,6 +1614,12 @@ func (s *Server) sendAs(ctx context.Context, p provider.Provider, method, url, c
 
 // sendWith is sendAs with headers of the vendor's own besides.
 func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url, contentType string, body []byte, sign bool, extra http.Header) ([]byte, int, error) {
+	report := trackedVendor(ctx, p.ID)
+	if report != nil {
+		if err := report.checkVendorRequest(strings.Contains(url, ":streamGenerateContent") || contentType == "application/json" && streamOf(body)); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+	}
 	ctx = s.metered(p.Via(ctx), p, "") // counted against its MaxRPM (rpm.go)
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
@@ -1642,7 +1660,7 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		req.Header[k] = v
 	}
 	asked := time.Now()
-	res, err := p.Do(s.client, req) // a plugin's through the plugin
+	res, err := report.checkVendorReply(p.Do(s.client, req))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, 504, fmt.Errorf("%s didn't answer in %s", p.Name, givenTo(ctx, asked))

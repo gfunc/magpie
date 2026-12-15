@@ -112,7 +112,7 @@ func (sp *speechRequest) dashScopeSpeech(p provider.Provider, model string) (*ve
 		input["rate"] = min(max(speed, 0.5), 2)
 	}
 	body, _ := json.Marshal(map[string]any{"model": model, "input": input})
-	return &vendorAsk{url: dashScopeRoot(p) + "/api/v1/services/audio/tts/SpeechSynthesizer", body: body, proto: provider.Chat,
+	return &vendorAsk{url: dashScopeRoot(p) + "/api/v1/services/audio/tts/SpeechSynthesizer", body: body, proto: provider.Chat, inputUnit: "characters",
 		answer: func(ctx context.Context, b []byte) ([]byte, string, int, int, error) {
 			var res struct {
 				Output struct {

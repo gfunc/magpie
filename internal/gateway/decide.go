@@ -565,7 +565,12 @@ func maskedState(ctx context.Context, text, task, user, reply, tools string) (st
 // (keepDecide), as a chat classifier's call is.
 func (s *Server) systemOne(ctx context.Context, p provider.Provider, model string, body []byte) ([]byte, error) {
 	start := time.Now()
-	d, err := s.postDecideSent(ctx, p, model, body)
+	tracked, err := s.startTrackedUnary(ctx, p.ID, model, s.tokenGatewayReportIDs[p.ID] && streamOf(body))
+	if err != nil {
+		_, message := trackedStartError(err)
+		return nil, errors.New(message)
+	}
+	d, err := s.postDecideSent(tracked.vendorContext(ctx), p, model, body)
 	status, b, header := d.status, d.answer, d.header
 	rec := usage.Record{Time: start, Agent: usage.AgentOf(RouterAgent), Kind: "routing", Provider: p.ID, Host: p.Where(), Model: model, Requested: model,
 		ProviderAccount: accountOf(p), Status: status}
@@ -599,6 +604,12 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	rec.Millis = time.Since(start).Milliseconds()
 	s.keepDecide(ctx, p, &rec, d)
 	usage.Append(rec)
+	if tracked != nil {
+		call := Call{Time: start, Status: rec.Status, Usage: Usage{Input: rec.Input, Output: rec.Output}}
+		if _, err := tracked.commit(&call, reportModelUsage, ""); err != nil {
+			return nil, errors.New("token gateway reporting unavailable")
+		}
+	}
 	if out != nil {
 		return nil, out
 	}
@@ -704,6 +715,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 		return decided{}, err
 	}
 	res, err := p.Do(s.client, req)
+	res, err = trackedVendor(ctx, p.ID).checkVendorReply(res, err)
 	if err != nil {
 		return decided{sent: req, body: body}, fmt.Errorf("%s: %v", p.Name, err)
 	}

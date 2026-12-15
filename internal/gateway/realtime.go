@@ -225,6 +225,10 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		u, why := realtimeURL(try.p, try.model)
 		var err error
 		code := http.StatusBadRequest
+		if s.tokenGatewayReportIDs[try.p.ID] {
+			refuse(http.StatusBadRequest, errTrackedStream.Error())
+			return
+		}
 		if why != "" {
 			err = errors.New(why)
 		} else {

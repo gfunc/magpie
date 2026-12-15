@@ -59,6 +59,7 @@ type audioForm struct {
 	boundary string
 	model    string
 	prompt   string
+	stream   bool
 	// unnamed: the form named no model, so the one Settings picks
 	// (audioModel) is written into it
 	unnamed bool
@@ -89,7 +90,7 @@ func readAudioForm(ctype string, body []byte) (*audioForm, error) {
 			return nil, errors.New("the multipart form doesn't parse: " + err.Error())
 		}
 		switch p.FormName() {
-		case "model", "prompt", "language", "response_format":
+		case "model", "prompt", "language", "response_format", "stream":
 			if p.FileName() != "" {
 				continue
 			}
@@ -104,6 +105,8 @@ func readAudioForm(ctype string, body []byte) (*audioForm, error) {
 				a.prompt = string(v)
 			case "language":
 				a.language = strings.TrimSpace(string(v))
+			case "stream":
+				a.stream = a.stream || strings.EqualFold(strings.TrimSpace(string(v)), "true")
 			default:
 				a.format = strings.TrimSpace(string(v))
 			}

@@ -32,9 +32,11 @@ type nativeRetrieval interface {
 // turned into what the client is given (bytes, Content-Type and the
 // tokens it counted).
 type vendorAsk struct {
-	url   string
-	body  []byte
-	proto provider.Protocol
+	url       string
+	body      []byte
+	proto     provider.Protocol
+	inputUnit string
+	streaming bool
 	// answer is given the request's context, for an answer that is a URL
 	// to fetch the audio from (DashScope's)
 	answer func(ctx context.Context, b []byte) (out []byte, ctype string, in, outTokens int, err error)

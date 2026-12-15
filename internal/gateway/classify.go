@@ -804,7 +804,7 @@ func (s *Server) askClassifierIn(wait time.Duration, who access.Identity, model 
 			t0 := time.Now()
 			v, err := s.askDecider(wait, who, p, m, intents, prev, effort, text)
 			var refused decideRefused
-			if !errors.As(err, &refused) || !decisionsUnserved(d, refused.status, refused.body) {
+			if s.tokenGatewayReportIDs[d.ID] || !errors.As(err, &refused) || !decisionsUnserved(d, refused.status, refused.body) {
 				return v, err
 			}
 			// Decisions doesn't serve the key (a project without it, a
