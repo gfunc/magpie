@@ -124,12 +124,19 @@ func (c *externalClient) Unary(ctx context.Context, call ModelCall) (ModelReply,
 	return ModelReply{Status: resp.StatusCode, Body: body, Headers: externalResponseHeaders(resp)}, nil
 }
 
-// Stream returns before proof acquisition or network I/O in this unit.
-func (c *externalClient) Stream(context.Context, ModelCall, func(Frame) error) error {
-	return ErrStreamUnsupported
+func (c *externalClient) do(ctx context.Context, method, path string, body []byte, key string) (*http.Response, error) {
+	req, err := c.request(ctx, method, path, body, key)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, unavailable()
+	}
+	return resp, nil
 }
 
-func (c *externalClient) do(ctx context.Context, method, path string, body []byte, key string) (*http.Response, error) {
+func (c *externalClient) request(ctx context.Context, method, path string, body []byte, key string) (*http.Request, error) {
 	proof, err := c.proofs.Proof(ctx)
 	if err != nil {
 		return nil, err
@@ -149,22 +156,18 @@ func (c *externalClient) do(ctx context.Context, method, path string, body []byt
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, externalUnavailable()
-	}
-	return resp, nil
+	return req, nil
 }
 
 func readExternalBody(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, externalUnavailable()
+		return nil, unavailable()
 	}
 	const maxBody = 256 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(body) > maxBody {
-		return nil, externalUnavailable()
+		return nil, unavailable()
 	}
 	return body, nil
 }
@@ -183,8 +186,4 @@ func externalResponseHeaders(resp *http.Response) []Header {
 		}
 	}
 	return out
-}
-
-func externalUnavailable() error {
-	return &Refusal{Status: http.StatusServiceUnavailable, Reason: "ENFORCEMENT_UNAVAILABLE", Message: "token gateway unavailable"}
 }

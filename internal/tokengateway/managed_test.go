@@ -116,9 +116,9 @@ func TestManagedUnsupportedProtocol(t *testing.T) {
 	}
 }
 
-func TestManagedStreamUnsupported(t *testing.T) {
+func TestTokenGatewayManagedRetrievalStreamUnsupported(t *testing.T) {
 	c := dialFake(t, &managedFake{}, "proof-abc")
-	err := c.Stream(context.Background(), ModelCall{Protocol: Chat, ModelID: "x", Key: "k"}, func(Frame) error { return nil })
+	err := c.Stream(context.Background(), ModelCall{Protocol: Rerank, ModelID: "x", Key: "k"}, func(Frame) error { return nil })
 	if !errors.Is(err, ErrStreamUnsupported) {
 		t.Fatalf("err = %v, want ErrStreamUnsupported", err)
 	}

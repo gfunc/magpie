@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +19,6 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
-	"github.com/yetone/magpie/internal/tokengateway"
 )
 
 const externalClientSecret = "external-application-secret"
@@ -448,25 +446,17 @@ func TestTokenGatewayExternalProofSingleFlight(t *testing.T) {
 	}
 }
 
-func TestTokenGatewayExternalStreamFailsBeforeNetwork(t *testing.T) {
+func TestTokenGatewayExternalRetrievalStreamFailsBeforeNetwork(t *testing.T) {
 	bff := &externalBFFFake{}
 	local, ex, s := externalGateway(t, nil, bff)
-	w := tgDo(t, s, http.MethodPost, "/v1/chat/completions", `{"model":"token-gateway/demo-group","stream":true,"messages":[]}`, nil)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("stream status = %d, want 400", w.Code)
+	for _, path := range []string{"/v1/embeddings", "/v1/rerank"} {
+		w := tgDo(t, s, http.MethodPost, path, `{"model":"token-gateway/demo-group","stream":true,"input":"hello"}`, nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s stream status = %d, want 400", path, w.Code)
+		}
 	}
 	if len(ex.snapshot()) != 0 || len(bff.snapshot()) != 0 || local.calls != 0 {
-		t.Fatalf("stream reached network: IAM=%d BFF=%d local=%d", len(ex.snapshot()), len(bff.snapshot()), local.calls)
-	}
-	if s.tokenGateway == nil {
-		t.Fatal("external client was not configured")
-	}
-	err := s.tokenGateway.Stream(context.Background(), tokengateway.ModelCall{Protocol: tokengateway.Chat, ModelID: "demo-group", Key: "key"}, func(tokengateway.Frame) error { return nil })
-	if !errors.Is(err, tokengateway.ErrStreamUnsupported) {
-		t.Fatalf("Stream error = %v, want ErrStreamUnsupported", err)
-	}
-	if len(ex.snapshot()) != 0 || len(bff.snapshot()) != 0 {
-		t.Fatal("direct Stream reached IAM or BFF")
+		t.Fatalf("retrieval stream reached network: IAM=%d BFF=%d local=%d", len(ex.snapshot()), len(bff.snapshot()), local.calls)
 	}
 }
 

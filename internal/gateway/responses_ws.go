@@ -652,7 +652,7 @@ func (socketPostBody) Close() error { return nil }
 // URL, Host, address and headers, with the turn as its body.
 func (rs *responsesSocket) request(ctx context.Context, body []byte) *http.Request {
 	o := rs.o.req
-	req := o.Clone(ctx)
+	req := o.Clone(context.WithValue(ctx, socketOriginKey{}, rs.o))
 	req.Method = http.MethodPost
 	req.Header = http.Header{}
 	for k, vs := range o.Header {

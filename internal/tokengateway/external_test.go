@@ -87,7 +87,7 @@ func TestExternalValidationBeforeNetwork(t *testing.T) {
 	if _, err := client.Unary(context.Background(), ModelCall{Protocol: Chat, ModelID: "demo", Key: "bad\nkey"}); err == nil {
 		t.Fatal("Unary accepted an invalid key")
 	}
-	if err := client.Stream(context.Background(), ModelCall{Protocol: Chat, ModelID: "demo", Key: "key"}, func(Frame) error { return nil }); !errors.Is(err, ErrStreamUnsupported) {
+	if err := client.Stream(context.Background(), ModelCall{Protocol: Embeddings, ModelID: "demo", Key: "key"}, func(Frame) error { return nil }); !errors.Is(err, ErrStreamUnsupported) {
 		t.Fatalf("Stream error = %v", err)
 	}
 	if calls.Load() != 0 {
@@ -116,5 +116,55 @@ func TestExternalListRefusal(t *testing.T) {
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Message != body {
 		t.Fatalf("List error = %#v", err)
+	}
+}
+
+func TestTokenGatewayExternalStreamWireFailures(t *testing.T) {
+	const delta = `{"id":"reply","choices":[]}`
+	for _, tc := range []struct {
+		name, contentType, body string
+		status, wantStatus      int
+		wantFrames              int
+		wantReason              string
+	}{
+		{"refusal", "application/json", ` {"error":{"code":"BUDGET_EXHAUSTED","message":"denied"}} `, 403, 403, 0, "BUDGET_EXHAUSTED"},
+		{"not-sse", "application/json", `{"text":"private-upstream-diagnostic"}`, 200, 502, 0, "UPSTREAM_ERROR"},
+		{"not-an-object", "text/event-stream", "data: []\r\n\r\n", 200, 502, 0, "UPSTREAM_ERROR"},
+		{"incomplete-first", "text/event-stream", "data: " + delta + "\r\n", 200, 502, 0, "UPSTREAM_ERROR"},
+		{"incomplete-final", "text/event-stream", "data: " + delta + "\r\n\r\ndata: [DONE]\r\n\r", 200, 0, 2, "UPSTREAM_ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var iamCalls atomic.Int64
+			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				iamCalls.Add(1)
+				fmt.Fprint(w, `{"access_token":"proof","token_type":"Bearer","expires_in":120}`)
+			}))
+			t.Cleanup(iam.Close)
+			bff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			t.Cleanup(bff.Close)
+			client, closeFn, err := DialExternal(context.Background(), directExternalConfig(iam.URL+"/oauth/token", bff.URL, secretFile(t, 0o600)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = closeFn() })
+			var frames []Frame
+			call := ModelCall{Protocol: Chat, ModelID: "demo-group", Key: "stream-key", Body: []byte(`{"stream":true}`)}
+			err = client.Stream(context.Background(), call, func(f Frame) error { frames = append(frames, f); return nil })
+			if len(frames) != tc.wantFrames || iamCalls.Load() != 1 {
+				t.Fatalf("got %d frames and %d exchanges, want %d frames and one exchange", len(frames), iamCalls.Load(), tc.wantFrames)
+			}
+			if tc.wantStatus != 0 {
+				assertPortRefusal(t, err, tc.wantStatus, tc.wantReason)
+				if tc.name == "refusal" && err.(*Refusal).Message != tc.body {
+					t.Fatalf("refusal body = %q, want %q", err.(*Refusal).Message, tc.body)
+				}
+			} else if err != nil || frames[1].Kind != FrameError || frames[1].Failure != tc.wantReason {
+				t.Fatalf("partial stream returned frames=%+v, %v", frames, err)
+			}
+		})
 	}
 }

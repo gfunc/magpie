@@ -66,9 +66,8 @@ func ValidKey(key string) bool {
 	return true
 }
 
-// ModelCall is one public model call. Key is the stable idempotency key the
-// logical call carries; a retry reuses it so the upstream replays the first
-// outcome instead of executing again.
+// ModelCall carries the exact request and the logical call's idempotency key.
+// Unary retries reuse the key. Streams are never reconnected or replayed here.
 type ModelCall struct {
 	Protocol Protocol
 	ModelID  string
@@ -130,15 +129,15 @@ type Frame struct {
 type ModelClient interface {
 	List(context.Context) (ModelPage, error)
 	Unary(context.Context, ModelCall) (ModelReply, error)
+	// Stream calls the receiver in order. An error frame is the last frame,
+	// including when it follows a protocol terminal. A receiver error stops the stream.
 	Stream(context.Context, ModelCall, func(Frame) error) error
 }
 
 // ErrUnsupportedProtocol is a protocol the gateway surface does not serve.
 var ErrUnsupportedProtocol = errors.New("tokengateway: unsupported protocol")
 
-// ErrStreamUnsupported is a streamed call this client does not serve. Both
-// adapters in this unit serve unary calls only; a streamed target fails closed
-// rather than falling back to a local provider.
+// ErrStreamUnsupported reports a protocol with no model stream RPC.
 var ErrStreamUnsupported = errors.New("tokengateway: streaming unsupported")
 
 // Refusal is a typed upstream refusal. The gateway relays its status and body

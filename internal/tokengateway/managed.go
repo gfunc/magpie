@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 
 	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
@@ -112,10 +113,73 @@ func (c *managedClient) Unary(ctx context.Context, call ModelCall) (ModelReply, 
 	return reply, nil
 }
 
-// Stream is not served by the managed adapter in this unit. A streamed target
-// fails closed; the gateway seam refuses it before any local fallback.
-func (c *managedClient) Stream(context.Context, ModelCall, func(Frame) error) error {
-	return ErrStreamUnsupported
+func (c *managedClient) Stream(ctx context.Context, call ModelCall, emit func(Frame) error) error {
+	if err := validateStreamCall(call, emit); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	outCtx, err := c.withBearer(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return unavailable()
+	}
+	outCtx = metadata.AppendToOutgoingContext(outCtx, "idempotency-key", call.Key)
+	rpc := c.proxy.StreamChatCompletions
+	switch call.Protocol {
+	case Responses:
+		rpc = c.proxy.StreamResponses
+	case Messages:
+		rpc = c.proxy.StreamMessages
+	}
+	stream, err := rpc(outCtx, &gollmv1.UnaryRequest{ModelId: call.ModelID, Body: call.Body}, grpc.MaxCallRecvMsgSize(maxStreamMessage), grpc.MaxRetryRPCBufferSize(0))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return grpcStreamRefusal(err)
+	}
+	return receiveFrames(ctx, call.Protocol, func() (Frame, error) {
+		item, err := stream.Recv()
+		if err == io.EOF {
+			return Frame{}, err
+		}
+		if err != nil {
+			return Frame{}, grpcStreamRefusal(err)
+		}
+		frame := Frame{Data: item.GetData()}
+		switch item.GetKind() {
+		case gollmv1.StreamItemKind_STREAM_ITEM_KIND_DELTA:
+			frame.Kind = FrameDelta
+		case gollmv1.StreamItemKind_STREAM_ITEM_KIND_TERMINAL:
+			frame.Kind = FrameTerminal
+		case gollmv1.StreamItemKind_STREAM_ITEM_KIND_ERROR:
+			frame.Kind = FrameError
+			frame.Failure = item.GetFailure().GetReason()
+		default:
+			return Frame{}, invalidStream()
+		}
+		return frame, nil
+	}, emit)
+}
+
+func grpcStreamRefusal(err error) *Refusal {
+	refusal := refusalFromError(err)
+	switch status.Code(err) {
+	case codes.Unimplemented:
+		refusal.Status = http.StatusNotImplemented
+	case codes.Internal, codes.DataLoss, codes.Unknown:
+		refusal.Status = http.StatusInternalServerError
+	}
+	if refusal.Reason == "" || !jsonObject([]byte(refusal.Message)) {
+		refusal.Message = ""
+	}
+	if refusal.Reason == "" {
+		refusal.Reason = defaultStreamReason(refusal.Status)
+	}
+	return refusal
 }
 
 func (c *managedClient) withBearer(ctx context.Context) (context.Context, error) {
@@ -126,10 +190,10 @@ func (c *managedClient) withBearer(ctx context.Context) (context.Context, error)
 	return metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+proof.Bearer)), nil
 }
 
-func refusalFromError(err error) error {
+func refusalFromError(err error) *Refusal {
 	st, ok := status.FromError(err)
 	if !ok {
-		return &Refusal{Status: http.StatusServiceUnavailable, Reason: "ENFORCEMENT_UNAVAILABLE", Message: "token gateway unavailable"}
+		return unavailable()
 	}
 	r := &Refusal{Status: httpStatus(st.Code()), Message: st.Message()}
 	for _, d := range st.Details() {

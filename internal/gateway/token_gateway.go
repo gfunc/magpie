@@ -111,10 +111,12 @@ func (s *Server) serveTokenGateway(w http.ResponseWriter, r *http.Request, from 
 	record := func() {
 		call.Millis = time.Since(start).Milliseconds()
 		s.record(call)
-		appendUsage(r, usage.Record{Time: start, Agent: call.Agent, Via: call.Via, Provider: "token-gateway", Model: target,
+		rec := usage.Record{Time: start, Agent: call.Agent, Via: call.Via, Provider: "token-gateway", Model: target,
 			Requested: target, Input: call.Usage.Input, Output: call.Usage.Output, CacheRead: call.Usage.CacheRead,
 			CacheWrite: call.Usage.CacheWrite, Reasoning: call.Usage.Reasoning, Millis: call.Millis, Status: call.Status,
-			Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header), Kind: call.Kind, Endpoint: "/v1/token-gateway"})
+			Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header), Kind: call.Kind, Endpoint: "/v1/token-gateway"}
+		canceledAs(&rec, call.Status, call.Error)
+		appendUsage(r, rec)
 	}
 	refuse := func(status int, msg string) {
 		call.Status, call.Error = status, msg
@@ -130,8 +132,11 @@ func (s *Server) serveTokenGateway(w http.ResponseWriter, r *http.Request, from 
 		refuse(http.StatusServiceUnavailable, msg)
 		return
 	}
-	if streamOf(body) {
-		refuse(http.StatusBadRequest, "token-gateway streaming is not supported in this build")
+	stream := streamOf(body)
+	if stream && (!proto.SupportsStreaming() || !tokenGatewaySSERoute(r)) {
+		call.Status, call.Error = http.StatusBadRequest, "STREAM_UNSUPPORTED"
+		writeTokenGatewayStreamRefusal(w, &tokengateway.Refusal{Status: call.Status, Reason: call.Error, Message: "token-gateway does not serve streaming on this route"})
+		record()
 		return
 	}
 	if keyWho, held := keyHolds(r); held {
@@ -154,6 +159,13 @@ func (s *Server) serveTokenGateway(w http.ResponseWriter, r *http.Request, from 
 	w, body = rw, masked
 
 	key := r.Header.Get("Idempotency-Key")
+	if stream {
+		keys := r.Header.Values("Idempotency-Key")
+		if len(keys) > 1 || len(keys) == 1 && !tokengateway.ValidStreamKey(key) {
+			refuse(http.StatusBadRequest, "Idempotency-Key must be one value of 1-255 printable ASCII bytes without a comma or outer whitespace")
+			return
+		}
+	}
 	if key == "" {
 		key = randomHex(16)
 	}
@@ -162,7 +174,13 @@ func (s *Server) serveTokenGateway(w http.ResponseWriter, r *http.Request, from 
 		return
 	}
 
-	reply, err := s.tokenGateway.Unary(r.Context(), tokengateway.ModelCall{Protocol: proto, ModelID: id, Body: body, Key: key})
+	modelCall := tokengateway.ModelCall{Protocol: proto, ModelID: id, Body: body, Key: key}
+	if stream {
+		s.streamTokenGateway(w, r, modelCall, &call)
+		record()
+		return
+	}
+	reply, err := s.tokenGateway.Unary(r.Context(), modelCall)
 	if err != nil {
 		var refusal *tokengateway.Refusal
 		if errors.As(err, &refusal) {

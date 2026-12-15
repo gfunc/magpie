@@ -362,26 +362,6 @@ func TestTokenGatewayUnsupportedProtocolFailsClosed(t *testing.T) {
 	}
 }
 
-func TestTokenGatewayStreamFailsClosed(t *testing.T) {
-	fresh(t)
-	local := &fake{t: t, ctype: "application/json", reply: `{}`}
-	setup(t, provider.Chat, local)
-	iamURL, _ := startIAM(t, "proof-abc")
-	g := &fakeGollm{body: `{}`}
-	addr := startGollm(t, g)
-	writeTGConfig(t, iamURL, addr)
-	s := tgServer(t)
-
-	body := `{"model":"token-gateway/demo-group","stream":true,"messages":[{"role":"user","content":"hello"}]}`
-	w := tgDo(t, s, "POST", "/v1/chat/completions", body, nil)
-	if w.Code == 200 {
-		t.Fatalf("streamed gateway target answered 200, want a closed refusal in this unit")
-	}
-	if local.calls != 0 {
-		t.Fatalf("streamed gateway target fell back to the local provider %d times", local.calls)
-	}
-}
-
 func TestTokenGatewayDefaultOffLegacy(t *testing.T) {
 	fresh(t)
 	local := &fake{t: t, ctype: "application/json", reply: `{"id":"local"}`}

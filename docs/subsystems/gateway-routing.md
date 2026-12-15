@@ -102,13 +102,29 @@ No provider key or second Authorization header is added. Status and protocol
 body, including error JSON, are relayed unchanged. Successful replies pass only
 the BFF's declared optional headers and cache control.
 
-Both modes serve the same five unary protocols. A streamed target is refused with
-HTTP 400 before IAM or BFF network traffic. `ModelClient.Stream` also returns
-`ErrStreamUnsupported`. The public model list appears under the same prefix and
-follows the calling key's model visibility. The
-[`token_gateway.go`](../../internal/gateway/token_gateway.go),
+Both modes serve the same five unary protocols. With `stream: true`, Chat
+Completions, Responses, and Messages use the matching gollm server stream in
+managed mode. External mode sends the same POST to the BFF with `:stream`
+appended to the model segment. Magpie writes each SSE frame and flushes it.
+The data payload stays byte-exact unless local masking restores a placeholder.
+Magpie names each Messages event from its JSON `type` for Anthropic clients.
+The successful terminal is `[DONE]`, `response.completed`, or `message_stop`,
+respectively. A gollm settlement error can follow the terminal. Magpie relays it
+in the stream without changing HTTP status. A refusal before the first frame
+keeps its HTTP status and reason.
+
+Closing the local request cancels the upstream stream. Magpie records one
+local usage row and does not send a report for the routed call. gollm owns
+admission and settlement for both modes. Magpie neither reconnects a started
+stream nor promises unary replay for it. Supply one
+`Idempotency-Key` of 1 to 255 printable ASCII bytes with no comma or outer
+whitespace, or omit it to have Magpie mint a key.
+Embeddings, rerank, and other routes without the model SSE contract, such as
+Responses WebSocket, do not support token-gateway streaming. Magpie refuses them
+before dispatch. The public model list follows the calling key's model visibility.
+See [`token_gateway.go`](../../internal/gateway/token_gateway.go),
 [`managed.go`](../../internal/tokengateway/managed.go), and
-[`external.go`](../../internal/tokengateway/external.go) sources own these paths.
+[`external_stream.go`](../../internal/tokengateway/external_stream.go).
 
 ### Reporting and receipts
 
@@ -179,9 +195,8 @@ Denied, failed, vendor-priced, or missing-price work is not classified as free.
 
 Operation and UsageEvent IDs appear only on an `ownCaller` reply. They never go
 to a vendor or a shared or keyed caller. The implementation has no receipt
-listener, automatic catch-up, outbox, vendor polling, historical migration, or
-managed or external model streaming. `usage.jsonl` remains history, not a report
-queue.
+listener, automatic catch-up, outbox, vendor polling, or historical migration.
+`usage.jsonl` remains history, not a report queue.
 
 Without the configuration variable, the feature is off and local routing is
 unchanged. A configuration fault or a startup conflict with a local provider
