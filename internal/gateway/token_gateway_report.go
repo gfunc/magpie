@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/tokengateway"
 	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
@@ -29,6 +30,10 @@ const (
 )
 
 const maxTrackedReply = 256 << 20
+
+func reportCorrelationCaller(r *http.Request) bool {
+	return ownCaller(r) || access.Caller(r.Context()).Admin == access.AdminAny
+}
 
 type trackedRefusal int32
 
@@ -82,7 +87,7 @@ func (s *Server) beginTrackedUnary(w http.ResponseWriter, r *http.Request, p, mo
 	if call == nil {
 		return nil, err
 	}
-	return &trackedUnaryWriter{trackedUnary: call, next: w, header: w.Header().Clone(), status: http.StatusOK, own: ownCaller(r)}, nil
+	return &trackedUnaryWriter{trackedUnary: call, next: w, header: w.Header().Clone(), status: http.StatusOK, own: reportCorrelationCaller(r)}, nil
 }
 
 type trackedUnaryKey struct{}
@@ -302,7 +307,7 @@ func (s *Server) countTokenGateway(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, provider.Anthropic, reportStatus(err), "token gateway reporting denied")
 		return
 	}
-	if ownCaller(r) {
+	if reportCorrelationCaller(r) {
 		w.Header().Set(reportOperationHeader, operation.OperationID)
 		w.Header().Set(reportUsageHeader, ack.UsageID)
 	}

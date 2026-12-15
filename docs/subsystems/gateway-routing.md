@@ -193,10 +193,12 @@ Invocation and reports one internal UsageEvent with internal provenance and
 quantity 1. It emits no CostEvent, Hold, price snapshot, or provider call.
 Denied, failed, vendor-priced, or missing-price work is not classified as free.
 
-Operation and UsageEvent IDs appear only on an `ownCaller` reply. They never go
-to a vendor or a shared or keyed caller. The implementation has no receipt
-listener, automatic catch-up, outbox, vendor polling, or historical migration.
-`usage.jsonl` remains history, not a report queue.
+Operation and UsageEvent IDs appear on an `ownCaller` reply or a reply
+authenticated by an `AdminAny` gateway key. They never go to a vendor, an
+ordinary shared or keyed caller, or an `AdminLocal` key used remotely. The
+implementation has no receipt listener, automatic catch-up, outbox, vendor
+polling, or historical migration. `usage.jsonl` remains history, not a report
+queue.
 
 Without the configuration variable, the feature is off and local routing is
 unchanged. A configuration fault or a startup conflict with a local provider
