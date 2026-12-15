@@ -31,6 +31,9 @@ type ProofSource interface {
 // sole gollm audience, and no subject token, actor token, or scope.
 const tokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
 
+// externalApplicationGrant is IAM's distinct external Application grant.
+const externalApplicationGrant = "urn:uco:oauth:grant-type:external-application"
+
 // refreshMargin refreshes a cached proof this long before it expires, so a
 // call never carries a proof that lapses in flight.
 const refreshMargin = 30 * time.Second
@@ -44,11 +47,13 @@ type proofFlight struct {
 	err   error
 }
 
-type saProofSource struct {
+type proofSource struct {
 	tokenURL   string
 	clientID   string
 	secretFile string
 	audience   string
+	grantType  string
+	scope      string
 	client     *http.Client
 
 	mu     sync.Mutex
@@ -56,29 +61,38 @@ type saProofSource struct {
 	flight *proofFlight
 }
 
-// newSAProofSource builds the managed proof source. The secret is read from
-// its mounted file on each exchange, so a rotation takes effect without a
-// restart and never lives in the configuration.
-func newSAProofSource(cfg Config, client *http.Client) *saProofSource {
+// newSAProofSource builds the managed direct-machine proof source.
+func newSAProofSource(cfg Config, client *http.Client) *proofSource {
+	return newProofSource(cfg.IAMTokenURL, cfg.ClientID, cfg.SecretFile, cfg.Audience, tokenExchangeGrant, "", client)
+}
+
+// newExternalProofSource builds the scoped external Application proof source.
+func newExternalProofSource(cfg ExternalConfig, client *http.Client) *proofSource {
+	return newProofSource(cfg.IAMTokenURL, cfg.ClientID, cfg.SecretFile, cfg.Audience, externalApplicationGrant, strings.Join(cfg.Scope, " "), client)
+}
+
+// newProofSource shares redirect refusal, reply validation, and single-flight
+// caching between the two grant types. The secret is read on each exchange.
+func newProofSource(tokenURL, clientID, secretFile, audience, grantType, scope string, client *http.Client) *proofSource {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	// Keep the caller's transport and timeout, but never follow a redirect
-	// that could resend the secret-bearing form.
 	guarded := *client
 	guarded.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &saProofSource{
-		tokenURL:   cfg.IAMTokenURL,
-		clientID:   cfg.ClientID,
-		secretFile: cfg.SecretFile,
-		audience:   cfg.Audience,
+	return &proofSource{
+		tokenURL:   tokenURL,
+		clientID:   clientID,
+		secretFile: secretFile,
+		audience:   audience,
+		grantType:  grantType,
+		scope:      scope,
 		client:     &guarded,
 	}
 }
 
-func (s *saProofSource) Proof(ctx context.Context) (Proof, error) {
+func (s *proofSource) Proof(ctx context.Context) (Proof, error) {
 	s.mu.Lock()
 	if s.cached.Bearer != "" && time.Now().Before(s.cached.ExpiresAt.Add(-refreshMargin)) {
 		p := s.cached
@@ -110,16 +124,19 @@ func (s *saProofSource) Proof(ctx context.Context) (Proof, error) {
 	return p, err
 }
 
-func (s *saProofSource) exchange(ctx context.Context) (Proof, error) {
+func (s *proofSource) exchange(ctx context.Context) (Proof, error) {
 	secret, err := readSecret(s.secretFile)
 	if err != nil {
 		return Proof{}, err
 	}
 	form := url.Values{}
-	form.Set("grant_type", tokenExchangeGrant)
+	form.Set("grant_type", s.grantType)
 	form.Set("client_id", s.clientID)
 	form.Set("client_secret", secret)
 	form.Set("audience", s.audience)
+	if s.scope != "" {
+		form.Set("scope", s.scope)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Proof{}, fmt.Errorf("tokengateway: build token request: %w", err)

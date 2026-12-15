@@ -1,7 +1,8 @@
 // Package tokengateway owns the typed ports, configuration, and proof
 // providers for executing model calls through the token gateway instead of a
 // local provider. The managed client speaks gollm's public gRPC surface
-// directly with a tenant-local service-account proof.
+// directly with a tenant-local service-account proof. The external client uses
+// a scoped external Application proof on the public BFF HTTP routes.
 package tokengateway
 
 import (
@@ -134,9 +135,9 @@ type ModelClient interface {
 // ErrUnsupportedProtocol is a protocol the gateway surface does not serve.
 var ErrUnsupportedProtocol = errors.New("tokengateway: unsupported protocol")
 
-// ErrStreamUnsupported is a streamed call this client does not serve. The
-// managed adapter in this unit serves unary calls only; a streamed target
-// fails closed rather than falling back to a local provider.
+// ErrStreamUnsupported is a streamed call this client does not serve. Both
+// adapters in this unit serve unary calls only; a streamed target fails closed
+// rather than falling back to a local provider.
 var ErrStreamUnsupported = errors.New("tokengateway: streaming unsupported")
 
 // Refusal is a typed upstream refusal. The gateway relays its status and body

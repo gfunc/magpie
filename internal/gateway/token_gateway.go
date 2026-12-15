@@ -17,7 +17,7 @@ import (
 )
 
 // loadTokenGateway reads the immutable configuration once at startup and dials
-// the managed client. A configuration fault or a local provider named
+// the selected client. A configuration fault or a local provider named
 // token-gateway is held as a fault so a recognized target fails closed; the
 // local provider store is never shadowed or rewritten.
 func (s *Server) loadTokenGateway() {
@@ -35,7 +35,20 @@ func (s *Server) loadTokenGateway() {
 			return
 		}
 	}
-	client, closeFn, err := tokengateway.DialManaged(context.Background(), cfg)
+	var client tokengateway.ModelClient
+	var closeFn func() error
+	switch cfg.Mode {
+	case "managed":
+		client, closeFn, err = tokengateway.DialManaged(context.Background(), cfg)
+	case "external":
+		var externalCfg tokengateway.ExternalConfig
+		externalCfg, err = cfg.External()
+		if err == nil {
+			client, closeFn, err = tokengateway.DialExternal(context.Background(), externalCfg)
+		}
+	default:
+		err = errors.New("tokengateway: unsupported mode")
+	}
 	if err != nil {
 		s.tokenGatewayErr = err
 		return
@@ -50,7 +63,7 @@ func (s *Server) tokenGatewayEnabled() bool {
 	return s.tokenGateway != nil || s.tokenGatewayErr != nil
 }
 
-// CloseTokenGateway releases the managed adapter's connection. It is safe to
+// CloseTokenGateway releases the selected adapter's resources. It is safe to
 // call when the feature is off.
 func (s *Server) CloseTokenGateway() error {
 	if s.tokenGatewayClose == nil {
@@ -75,7 +88,7 @@ func tokenGatewayProtocol(from provider.Protocol) (tokengateway.Protocol, bool) 
 	}
 }
 
-// serveTokenGateway routes one recognized token-gateway target to the managed
+// serveTokenGateway routes one recognized token-gateway target to the selected
 // client. The ingress auth checks ran in the middleware before serve; this
 // applies the key's model restriction and masking, then sends the exact
 // post-transform protocol bytes. A refusal, fault, or unsupported protocol
@@ -210,7 +223,7 @@ func tokenGatewayUsage(from provider.Protocol, body []byte) Usage {
 }
 
 // serveTokenGatewayRetrieval routes an embeddings or rerank target to the
-// managed client. It shares the unary path's checks and accounting.
+// selected client. It shares the unary path's checks and accounting.
 func (s *Server) serveTokenGatewayRetrieval(w http.ResponseWriter, r *http.Request, path string, body []byte, id string, start time.Time) {
 	proto := tokengateway.Rerank
 	if path == "/embeddings" {

@@ -77,32 +77,45 @@ goes to its model (`AutoStandIn`); a group of one that one of the user's
 holds keeps it on until taken out (`foundHeld`, as `SetAutoGroups` does;
 `TestAutoGroupsOfOne`).
 
-## Managed token-gateway targets
+## Token-gateway targets
 
-A model named `token-gateway/<model_id>` opts into managed token-gateway
-execution when `MAGPIE_TOKEN_GATEWAY_CONFIG_FILE` names a valid managed
+A model named `token-gateway/<model_id>` opts into token-gateway execution when
+`MAGPIE_TOKEN_GATEWAY_CONFIG_FILE` names a valid managed or external
 configuration. `requestModel` and `validateModel` recognize the prefix before
 provider shortcuts. `serveTokenGateway` strips the prefix once and calls the
-managed `tokengateway.ModelClient` after the shared ingress checks, local key
-checks, request transforms, and masking. The managed client calls gollm
-directly over gRPC with a service-account proof from IAM. It does not use a
-BFF hop or call `Provider.Sign`.
+selected `tokengateway.ModelClient` after the shared ingress checks, local key
+checks, request transforms, and masking. Neither mode calls `Provider.Sign`.
 
-The managed path serves unary Chat Completions, Responses, Messages,
-Embeddings, and Rerank. A streamed target fails with
-`ErrStreamUnsupported`. The public model list appears under the same prefix
-and follows the calling key's model visibility. The
-[`token_gateway.go`](../../internal/gateway/token_gateway.go) and
-[`managed.go`](../../internal/tokengateway/managed.go) sources own these
-paths.
+Managed mode calls gollm directly over gRPC with a service-account proof from
+IAM. It does not use a BFF hop. External mode obtains a scoped external
+Application proof from IAM and calls the public BFF over HTTP. Public endpoints
+require HTTPS. Plaintext is limited to the owned private test network. External
+mode has no direct gollm target.
+
+The external client lists models with `GET /v1/token-gateway/models`. It serves
+unary Chat Completions, Responses, Messages, Embeddings, and Rerank with `POST
+/v1/token-gateway/{chat/completions,responses,messages,embeddings,rerank}/{model_id}`.
+The path carries the unprefixed model id. The body keeps the exact post-transform
+bytes, including the model value supplied by the caller. Writes carry one
+identical bearer and one unchanged Idempotency-Key. Reads carry no write key.
+No provider key or second Authorization header is added. Status and protocol
+body, including error JSON, are relayed unchanged. Successful replies pass only
+the BFF's declared optional headers and cache control.
+
+Both modes serve the same five unary protocols. A streamed target fails with
+`ErrStreamUnsupported` before IAM or BFF network traffic. The public model list
+appears under the same prefix and follows the calling key's model visibility.
+The [`token_gateway.go`](../../internal/gateway/token_gateway.go),
+[`managed.go`](../../internal/tokengateway/managed.go), and
+[`external.go`](../../internal/tokengateway/external.go) sources own these paths.
 
 Without the configuration variable, the feature is off and local routing is
 unchanged. A configuration fault or a startup conflict with a local provider
-named `token-gateway` leaves a recognized target unavailable. An IAM or
-gollm refusal, budget or rate denial, proof failure, transport fault, or
-unsupported protocol never falls back to a local provider. The caller gets
-the corresponding refusal or a sanitized 503. Existing fallback rules still
-apply only to ordinary local provider routes.
+named `token-gateway` leaves a recognized target unavailable. An IAM, gollm, or
+BFF refusal, budget or rate denial, proof failure, transport fault, timeout, or
+unsupported protocol never falls back to a local provider or to the other
+transport. The caller gets the corresponding refusal or a sanitized 503.
+Existing fallback rules still apply only to ordinary local provider routes.
 
 [Providers and accounts](providers-accounts.md#token-gateway-credential-and-local-state-ownership)
 describes the configuration, secret ownership, and unchanged local state.

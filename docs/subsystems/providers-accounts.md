@@ -100,35 +100,50 @@ holds keys, alerts and keeps its history as before.
 
 ## Token-gateway credential and local state ownership
 
-The [managed token-gateway target](gateway-routing.md#managed-token-gateway-targets)
-uses one immutable configuration loaded at startup from the file named by
-`MAGPIE_TOKEN_GATEWAY_CONFIG_FILE`. Managed mode requires `iam_token_url`,
-`client_id`, `secret_file`, `audience`, and `gollm_grpc_addr`. Unknown fields
-and unsupported modes are refused. Public endpoints require HTTPS. Plaintext
-is limited to the owned private test network. Without the variable, the
-feature is off and no token-gateway client is created.
+The [token-gateway target](gateway-routing.md#token-gateway-targets) uses one
+immutable configuration loaded at startup from the file named by
+`MAGPIE_TOKEN_GATEWAY_CONFIG_FILE`. Both modes require `iam_token_url`,
+`client_id`, `secret_file`, and `audience`. Managed mode requires
+`gollm_grpc_addr`. External mode requires `bff_origin` and `scope`, and refuses
+`gollm_grpc_addr`. External `client_id` has the form `extapp:<positive
+Application ID>`. Unknown fields, cross-mode fields, and unsupported modes are
+refused. Public endpoints require HTTPS. Plaintext is limited to the owned
+private test network. Without the variable, the feature is off and no
+token-gateway client is created.
 
-IAM owns the service-account credential and proof issuance. The `secret_file`
-value is a path, not a secret in configuration JSON. `readSecret` accepts
-only an owner-restricted file and reads it again for each exchange. The
-proof source keeps one bearer proof in memory, shares each cold or expiring
-exchange among concurrent callers, and holds no mutex across network I/O.
-It refuses every redirect, requires a Bearer token type, and accepts only a
-positive lifetime of at most 120 seconds. A failed exchange fails the
-selected operation without local fallback.
+External scope contains 1-16 distinct canonical model permissions. This unary
+client accepts only `InvokeModelDeployment`, `UseModelSet`, and
+`ConsumeBudgetPool` with their exact gollm resource shapes. It sorts the
+canonical permissions before the grant. It does not accept reporting, finance,
+or supplier-cost permissions.
+
+IAM owns service-account and external Application credentials and proof
+issuance. The `secret_file` value is a path, not a secret in configuration JSON.
+`readSecret` accepts only an owner-restricted file and reads it again for each
+exchange. Managed mode uses the direct-machine service-account grant. External
+mode uses `grant_type=urn:uco:oauth:grant-type:external-application` with the
+configured client, sole gollm audience, and explicit scope. The proof source
+keeps one bearer proof in memory, shares each cold or expiring exchange among
+concurrent callers, and holds no mutex across network I/O. It refuses every
+redirect, requires a Bearer token type, and accepts only a positive lifetime of
+at most 120 seconds. A failed exchange fails the selected operation without
+local fallback.
 
 The secret and cached proof never enter `providers.json`, `logins.json`,
-`caller-keys.json`, `usage.jsonl`, or backups. Those files keep their existing
-paths, formats, permissions, and owners. `usage.jsonl` remains local history,
-not a report queue. Magpie does not derive IAM identity from a local caller
-key or send provider account data to IAM or gollm. The existing local
+`caller-keys.json`, `usage.jsonl`, backups, logs, or request bodies. Those files
+keep their existing paths, formats, permissions, and owners. `usage.jsonl`
+remains local history, not a report queue. Magpie does not derive IAM identity
+from a local caller key or send provider account data to IAM, BFF, or gollm.
+Only the original local provider receives its own key. The existing local
 provider and account paths described on this page are unchanged.
 
-This M1 path has no external BFF client or reporting behavior. Managed
-streaming is refused as described in [Gateway routing and fallback](gateway-routing.md#managed-token-gateway-targets).
+This M2a path adds only the external public model list and unary client. It has
+no Reporter, receipt CLI, managed streaming, or external streaming. It does not
+claim live acceptance, performance results, or composed acceptance.
 Configuration and proof code lives in
 [`config.go`](../../internal/tokengateway/config.go) and
-[`proof.go`](../../internal/tokengateway/proof.go).
+[`proof.go`](../../internal/tokengateway/proof.go). The external transport is
+[`external.go`](../../internal/tokengateway/external.go).
 
 ## Responsibilities and sources of truth
 
