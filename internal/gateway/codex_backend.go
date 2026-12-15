@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -1163,6 +1165,96 @@ func (s *Server) codexUpstream(w http.ResponseWriter, r *http.Request, rest stri
 	s.codexUpstreamOn(w, r, rest, body, nil)
 }
 
+func (s *Server) trackCodexRelay(w http.ResponseWriter, r *http.Request, rest, base string, body []byte, on *provider.Provider, streams bool) (*trackedUnaryWriter, bool) {
+	id := "codex"
+	if on != nil {
+		id = on.ID
+	} else if base == codexAPIBase {
+		id = "openai"
+	}
+	if r.Method != http.MethodPost || !s.tokenGatewayReportIDs[id] {
+		return nil, true
+	}
+	rest = strings.TrimSuffix(rest, "/")
+	switch rest {
+	case "/realtime/calls", "/live":
+		writeError(w, provider.Responses, http.StatusBadRequest, errTrackedStream.Error())
+		return nil, false
+	case "/responses", "/responses/compact", "/images/generations", "/images/edits", "/memories", "/memories/trace_summarize":
+	default:
+		return nil, true
+	}
+	model := modelOf(body)
+	streaming := streams || topGet(body, "stream").Bool() || codexRelayWantsSSE(r.Header)
+	if rest == "/images/edits" {
+		formModel, formStream, err := codexRelayImageEditForm(r, body)
+		if err != nil {
+			writeError(w, provider.Responses, http.StatusBadRequest, "invalid Codex image edit form")
+			return nil, false
+		}
+		model, streaming = cmp.Or(formModel, model), streaming || formStream
+	}
+	tracked, err := s.beginTrackedUnary(w, r, id, model, streaming)
+	if err != nil {
+		status, message := trackedStartError(err)
+		writeError(w, provider.Responses, status, message)
+		return nil, false
+	}
+	return tracked, true
+}
+
+func codexRelayWantsSSE(h http.Header) bool {
+	for _, value := range h.Values("Accept") {
+		for entry := range strings.SplitSeq(value, ",") {
+			media, params, err := mime.ParseMediaType(entry)
+			if err != nil || media != "text/event-stream" {
+				continue
+			}
+			q := params["q"]
+			weight, _ := strconv.ParseFloat(q, 64)
+			if q == "" || weight > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func codexRelayImageEditForm(r *http.Request, body []byte) (model string, streaming bool, err error) {
+	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "multipart/form-data" {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	form := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	for {
+		part, err := form.NextPart()
+		if err == io.EOF {
+			return model, streaming, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		name := part.FormName()
+		if part.FileName() != "" || name != "model" && name != "stream" {
+			continue
+		}
+		const maxField = 4096
+		value, err := io.ReadAll(io.LimitReader(part, maxField+1))
+		if err != nil || len(value) > maxField {
+			return "", false, errors.New("invalid Codex image edit field")
+		}
+		if name == "model" {
+			model = strings.TrimSpace(string(value))
+		} else {
+			stream, _ := strconv.ParseBool(strings.TrimSpace(string(value)))
+			streaming = streaming || stream
+		}
+	}
+}
+
 // codexUpstreamOn is codexUpstream signed by the account on instead of
 // Codex's own sign-in, when on isn't nil (compactOn).
 func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest string, body []byte, on *provider.Provider) {
@@ -1247,6 +1339,26 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery
 	}
+	streams := streamOf(body)
+	tracked, proceed := s.trackCodexRelay(w, r, rest, base, body, on, streams)
+	if !proceed {
+		return
+	}
+	var uu Usage
+	if tracked != nil {
+		w = tracked
+		defer func() {
+			if rest != "/responses" && tracked.answered.Load() && tracked.rejected.Load() == 0 {
+				var reply struct {
+					Usage rUsage `json:"usage"`
+				}
+				if decodeJSON(tracked.body.Bytes(), &reply) == nil {
+					uu = reply.Usage.usage()
+				}
+			}
+			tracked.finish(&Call{Time: start, From: provider.Responses, Status: tracked.status, Usage: uu}, reportModelUsage, "")
+		}()
+	}
 	// Codex's turn on its own sign-in, the one account it has, with
 	// nobody else to ask (codexAccounts): an overload of the backend's —
 	// a busy status, or server_is_overloaded on a stream that has said
@@ -1254,8 +1366,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	// again of it, as the accounts loop asks its last account, the same
 	// bytes with the same sign-in, and then of the subscription's
 	// fallbacks; nobody rests for it (夜松云 on Discord)
-	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
-	streams := streamOf(body)
+	overload := tracked == nil && r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
 	busyAgain := 0     // times the turn was asked again for an overload
 	var tried []string // what each of those said, for the request log
@@ -1268,7 +1379,6 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	nt := &netTrace{}
 	first := firstToken{start: start} // the reply's first tokens (#196), counted as ms are
 	served := ""                      // the model the reply says answered
-	var uu Usage
 	metadata := requestSessionMetadata(r.Header, body)
 	kind := requestCallKind(r.Header, metadata)
 	var titleReply capturedBody // bounded; ordinary streams incur no copy
@@ -1475,7 +1585,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	var readErr, writeErr error
 	var passed int64
 	relayedAcct := "" // magpie's ChatGPT account the turn went out on, if any
-	if rest == "/responses" && base != codexAPIBase {
+	if tracked == nil && rest == "/responses" && base != codexAPIBase {
 		// the account goes on its credits, its week used up: a reset it
 		// spends by itself when the week runs out goes first
 		// (resetBeforeCredits)
@@ -1534,6 +1644,8 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				// codexTierTakenOut), as Codex says them
 				provider.CodexRoutingHint(req.Header, body)
 			}
+			req.Header.Del(reportOperationHeader)
+			req.Header.Del(reportUsageHeader)
 			// the cookies the account's replies set (codex_cookies.go)
 			cookieAcct := ""
 			if acct, ok := codexRelayedAccount(base, r.Header, on); ok {
@@ -1551,6 +1663,9 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			res = gotDown(r.Context(), res)
 			if err == nil {
 				heardCodexCookies(cookieAcct, req, res)
+			}
+			if tracked != nil {
+				res, err = tracked.checkVendorReply(res, err)
 			}
 			if err != nil {
 				msg := "OpenAI: " + err.Error()
@@ -1585,6 +1700,9 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					// asking again on them below (heardCodexCredits)
 					heardCodexCredits(acct, res.Header)
 				}
+			}
+			if tracked != nil {
+				break
 			}
 			if !creditsAsked && rest == "/responses" && base != codexAPIBase && res.StatusCode == http.StatusTooManyRequests && relayOnCredits(on) {
 				// the account holds credits and was refused as out of its
@@ -1768,7 +1886,8 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			out = hw
 		}
 		for k, vs := range res.Header {
-			if !hopHeader(k) {
+			key := http.CanonicalHeaderKey(k)
+			if !hopHeader(k) && key != reportOperationHeader && key != reportUsageHeader {
 				out.Header()[k] = vs
 			}
 		}

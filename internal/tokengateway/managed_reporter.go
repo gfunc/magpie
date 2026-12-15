@@ -6,6 +6,7 @@ import (
 
 	gollmv1 "github.com/yetone/magpie/internal/tokengateway/gollmv1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -117,7 +118,7 @@ func (c *managedClient) Batch(ctx context.Context, request *gollmv1.BatchReportE
 }
 
 func (c *managedClient) Correct(ctx context.Context, request *gollmv1.CorrectCostEventRequest, key string) (*gollmv1.CorrectCostEventResponse, error) {
-	request, err := normalizeCorrection(request)
+	normalized, err := normalizeCorrection(request)
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +126,11 @@ func (c *managedClient) Correct(ctx context.Context, request *gollmv1.CorrectCos
 	if err != nil {
 		return nil, err
 	}
+	wire := proto.CloneOf(normalized)
+	// gollm derives this ID but includes it in the request fingerprint.
+	wire.Replacement.InvocationId = ""
 	response := &gollmv1.CorrectCostEventResponse{}
-	if err := c.conn.Invoke(ctx, costCorrectEventFullMethod, request, response); err != nil {
+	if err := c.conn.Invoke(ctx, costCorrectEventFullMethod, wire, response); err != nil {
 		return nil, refusalFromError(err)
 	}
 	return response, nil

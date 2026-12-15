@@ -125,19 +125,28 @@ underscores, and hyphens. Reconciliation does not add a gollm request field.
 
 External `report_provider_ids` opts local provider IDs into reporting on the
 model, retrieval, Decisions and System One, audio, image, vendor token count,
-video submission, and native POST routes. Magpie opens one Invocation for the
-selected provider and model before sending. An open refusal prevents the send.
-Magpie commits measured usage before releasing the unary reply. If the vendor
-returns no token counts, Magpie reports one observed request, not estimated
-tokens. Video status and content reads are not new invocations.
+video submission, native POST, and Codex backend relay routes. Magpie opens one
+Invocation for the selected provider and model before sending. An open refusal
+prevents the send. Magpie commits measured usage before releasing the unary
+reply. If the vendor returns no token counts, Magpie reports one observed
+request, not estimated tokens. Video status and content reads are not new
+invocations.
+
+The [Codex backend relay](../../internal/gateway/codex_backend.go) tracks direct
+Responses, compaction, image generation and edits, and memory summary requests.
+The relay uses the saved account's provider ID, `codex` for Codex's own ChatGPT
+sign-in, and `openai` for Codex's own OpenAI API key. A request that goes through
+`serve`, including a fallback from an untracked or already-held sign-in, is
+tracked only there for its selected provider. The relay does not report sign-in,
+credential refresh, model lists, or other non-model operations.
 
 Known streams to tracked providers are refused before the vendor send. This
-includes speech paths that copy an audio stream and native audio adapters that
-use a vendor stream or socket. Unary native speech, such as Gemini text to
-speech, is tracked. If a vendor unexpectedly returns a stream, Magpie closes it
-and returns a sanitized 502 without forwarding stream data. Once tracking
-opens, Magpie does not fail over to a different provider or model. The routed
-`token-gateway/` calls do not enter local tracking.
+includes Codex relay requests that ask for streaming, Codex Realtime call setup,
+and audio routes that use a vendor stream or socket. Unary native speech, such
+as Gemini text to speech, is tracked. If a vendor unexpectedly returns a stream,
+Magpie closes it and returns a sanitized 502 without forwarding stream data.
+Once tracking opens, Magpie does not fail over to a different provider or model.
+The routed `token-gateway/` calls do not enter local tracking.
 
 Provider replies do not create actual costs. A trusted receipt producer submits
 `usage_only`, `immediate_actual`, or `late_actual` with `magpie usage
@@ -152,9 +161,12 @@ required FX and provenance metadata. One track can be zero for an immediate
 actual. A late actual requires positive provider cost. An empty
 `channel_multiplier` leaves it unset. Immediate and late actuals share the
 actual-cost write key. A correction may include the replacement's
-`invocation_id` only if it matches the path. Magpie binds both forms to the same
-Invocation. The operator can resubmit the original observation without another
-vendor call. `pending` is a committed result, not a transport error.
+`invocation_id` only if it matches the target Invocation. Managed gRPC omits the
+nested ID so the same key and inputs can replay an older managed correction
+that omitted it. gollm derives the replacement's Invocation ID from the outer
+request. External HTTP still accepts either form. The operator can resubmit the
+original observation without another vendor call. `pending` is a committed
+result, not a transport error.
 
 Free internal `count_tokens` uses the existing local estimator. It opens one
 Invocation and reports one internal UsageEvent with internal provenance and

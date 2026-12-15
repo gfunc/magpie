@@ -216,6 +216,38 @@ func TestTokenGatewayReviewCorrectionInvocation(t *testing.T) {
 	}
 }
 
+func TestTokenGatewayManagedCorrectionReplaysLegacyWire(t *testing.T) {
+	const id, key = "inv_legacy", "persisted-correction-key"
+	legacy := reviewCorrection(id)
+	stored := &gollmv1.CorrectCostEventResponse{Replacement: &gollmv1.CostEvent{Id: "ce_legacy", InvocationId: id}}
+	peer := &reportPeer{}
+	peer.commit("correct", key, legacy, stored)
+	client := reporterFor(t, managedReporterClient(t, peer))
+	for i, tc := range []struct{ name, replacementID string }{{"omitted", ""}, {"matching", id}} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := reviewCorrection(id)
+			request.Replacement.InvocationId = tc.replacementID
+			response, err := client.Correct(t.Context(), request, key)
+			if err != nil || !proto.Equal(response, stored) {
+				t.Errorf("correction did not replay the stored result: %v", err)
+			}
+			if request.Replacement.InvocationId != tc.replacementID {
+				t.Error("correction modified the caller's request")
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if len(peer.calls) != i+1 {
+				t.Fatalf("received %d correction RPCs, want %d", len(peer.calls), i+1)
+			}
+			last := peer.calls[i]
+			wire := last.request.(*gollmv1.CorrectCostEventRequest)
+			if !proto.Equal(wire, legacy) || len(last.key) != 1 || last.key[0] != key {
+				t.Errorf("wire replacement invocation_id=%q, want omitted and the legacy request under the same key", wire.GetReplacement().GetInvocationId())
+			}
+		})
+	}
+}
+
 func TestTokenGatewayReviewMeasuredProvenance(t *testing.T) {
 	peer := &reportPeer{}
 	client := reporterFor(t, externalReporterClient(t, peer))

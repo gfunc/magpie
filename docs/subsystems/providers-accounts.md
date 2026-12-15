@@ -119,8 +119,10 @@ exact gollm resource shapes. Scope literals contain only printable ASCII. The
 client sorts permissions before the grant. Supplier-cost reads and unrelated
 finance actions are not accepted. Only external mode accepts
 `report_provider_ids`. It contains distinct local provider IDs for the
-[tracked routes](gateway-routing.md#reporting-and-receipts). Cross-mode fields
-are refused even when explicitly empty.
+[tracked routes](gateway-routing.md#reporting-and-receipts). `codex` covers
+saved Codex accounts and Codex's own ChatGPT sign-in on the direct relay.
+The relay uses `openai` when Codex uses its own OpenAI API key. Cross-mode
+fields are refused even when explicitly empty.
 
 IAM owns service-account and external Application credentials and proof
 issuance. The `secret_file` value is a path, not a secret in configuration JSON.
