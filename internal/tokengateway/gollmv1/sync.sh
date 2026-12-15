@@ -45,11 +45,11 @@ check_snapshot_entries() {
   local want=" api.lock sync.sh "
   for f in "${GENERATED[@]}"; do want+=" $f "; done
   local entry
-  for entry in "$SNAP"/*; do
+  while IFS= read -r -d '' entry; do
     local base="${entry##*/}"
     [[ "$want" == *" $base "* ]] || { echo "sync: unexpected snapshot entry $base" >&2; return 1; }
     [ -f "$entry" ] && [ ! -L "$entry" ] || { echo "sync: snapshot entry $base is not a regular file" >&2; return 1; }
-  done
+  done < <(find "$SNAP" -mindepth 1 -maxdepth 1 -print0)
   for f in "${GENERATED[@]}"; do
     [ -f "$SNAP/$f" ] || { echo "sync: missing snapshot file $f" >&2; return 1; }
   done

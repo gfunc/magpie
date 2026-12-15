@@ -77,6 +77,36 @@ goes to its model (`AutoStandIn`); a group of one that one of the user's
 holds keeps it on until taken out (`foundHeld`, as `SetAutoGroups` does;
 `TestAutoGroupsOfOne`).
 
+## Managed token-gateway targets
+
+A model named `token-gateway/<model_id>` opts into managed token-gateway
+execution when `MAGPIE_TOKEN_GATEWAY_CONFIG_FILE` names a valid managed
+configuration. `requestModel` and `validateModel` recognize the prefix before
+provider shortcuts. `serveTokenGateway` strips the prefix once and calls the
+managed `tokengateway.ModelClient` after the shared ingress checks, local key
+checks, request transforms, and masking. The managed client calls gollm
+directly over gRPC with a service-account proof from IAM. It does not use a
+BFF hop or call `Provider.Sign`.
+
+The managed path serves unary Chat Completions, Responses, Messages,
+Embeddings, and Rerank. A streamed target fails with
+`ErrStreamUnsupported`. The public model list appears under the same prefix
+and follows the calling key's model visibility. The
+[`token_gateway.go`](../../internal/gateway/token_gateway.go) and
+[`managed.go`](../../internal/tokengateway/managed.go) sources own these
+paths.
+
+Without the configuration variable, the feature is off and local routing is
+unchanged. A configuration fault or a startup conflict with a local provider
+named `token-gateway` leaves a recognized target unavailable. An IAM or
+gollm refusal, budget or rate denial, proof failure, transport fault, or
+unsupported protocol never falls back to a local provider. The caller gets
+the corresponding refusal or a sanitized 503. Existing fallback rules still
+apply only to ordinary local provider routes.
+
+[Providers and accounts](providers-accounts.md#token-gateway-credential-and-local-state-ownership)
+describes the configuration, secret ownership, and unchanged local state.
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |
@@ -5599,6 +5629,8 @@ go test -tags nogui ./internal/gateway -run 'TestCodexAccountTextTurnGoesZstd|Te
 go test -tags nogui ./internal/gateway -run 'TestCodexModelList|TestCodexModelsEtag'
 go test -tags nogui ./internal/provider ./internal/gateway -run 'TestFolderUnder|TestRuleFoldersCleaned|TestRuleMatchesByFolder|TestRuleMatchesExceptFolders|TestParseRuleFolders|TestParsePauseByFolder|TestWorkDir|TestRuleByFolder|TestPauseByFolder'
 go test -tags nogui ./internal/provider -run 'TestGroup|TestCodexCreditsSwitch|TestRenewedAccountForgetsItsAllowance|TestDeclareSearch|TestNative|TestKeyAllowance|TestPlanKeyAllowance|TestClaudeAccountToldRenewed|TestPluginAccountToldRenewed|TestSkipsRedaction|TestSetRPM'
+go test -tags nogui ./internal/tokengateway ./internal/gateway -run 'TestProof|TestTokenGateway' -count=1
+internal/tokengateway/gollmv1/sync.sh --check-snapshot
 ```
 
 The gateway's `TestMain` gives the package a home of its own, so these tests

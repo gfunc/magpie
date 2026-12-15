@@ -98,6 +98,38 @@ period under it (`settings.UsageBound`, *Merge into…* on the card's menu;
 [GUI shell](gui-shell.md)). That is display only: each provider routes,
 holds keys, alerts and keeps its history as before.
 
+## Token-gateway credential and local state ownership
+
+The [managed token-gateway target](gateway-routing.md#managed-token-gateway-targets)
+uses one immutable configuration loaded at startup from the file named by
+`MAGPIE_TOKEN_GATEWAY_CONFIG_FILE`. Managed mode requires `iam_token_url`,
+`client_id`, `secret_file`, `audience`, and `gollm_grpc_addr`. Unknown fields
+and unsupported modes are refused. Public endpoints require HTTPS. Plaintext
+is limited to the owned private test network. Without the variable, the
+feature is off and no token-gateway client is created.
+
+IAM owns the service-account credential and proof issuance. The `secret_file`
+value is a path, not a secret in configuration JSON. `readSecret` accepts
+only an owner-restricted file and reads it again for each exchange. The
+proof source keeps one bearer proof in memory, shares each cold or expiring
+exchange among concurrent callers, and holds no mutex across network I/O.
+It refuses every redirect, requires a Bearer token type, and accepts only a
+positive lifetime of at most 120 seconds. A failed exchange fails the
+selected operation without local fallback.
+
+The secret and cached proof never enter `providers.json`, `logins.json`,
+`caller-keys.json`, `usage.jsonl`, or backups. Those files keep their existing
+paths, formats, permissions, and owners. `usage.jsonl` remains local history,
+not a report queue. Magpie does not derive IAM identity from a local caller
+key or send provider account data to IAM or gollm. The existing local
+provider and account paths described on this page are unchanged.
+
+This M1 path has no external BFF client or reporting behavior. Managed
+streaming is refused as described in [Gateway routing and fallback](gateway-routing.md#managed-token-gateway-targets).
+Configuration and proof code lives in
+[`config.go`](../../internal/tokengateway/config.go) and
+[`proof.go`](../../internal/tokengateway/proof.go).
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |
@@ -1253,6 +1285,8 @@ go test -tags nogui ./internal/provider ./internal/davsync ./internal/gui -run '
 node --test internal/gui/tests/extra-body.test.cjs
 go test -tags nogui ./internal/provider ./internal/gateway ./internal/gui -run ReplyHeaders
 node --test internal/gui/tests/reply-headers.test.cjs
+go test -tags nogui ./internal/tokengateway -run '^TestProof' -count=1
+internal/tokengateway/gollmv1/sync.sh --check-snapshot
 ```
 
 The package's tests use a home of their own (`testenv`). Never point them at

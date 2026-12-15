@@ -35,6 +35,15 @@ const tokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
 // call never carries a proof that lapses in flight.
 const refreshMargin = 30 * time.Second
 
+// maxProofTTL is the contract's maximum lifetime for one proof.
+const maxProofTTL = 120 * time.Second
+
+type proofFlight struct {
+	done  chan struct{}
+	proof Proof
+	err   error
+}
+
 type saProofSource struct {
 	tokenURL   string
 	clientID   string
@@ -44,6 +53,7 @@ type saProofSource struct {
 
 	mu     sync.Mutex
 	cached Proof
+	flight *proofFlight
 }
 
 // newSAProofSource builds the managed proof source. The secret is read from
@@ -53,12 +63,18 @@ func newSAProofSource(cfg Config, client *http.Client) *saProofSource {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
+	// Keep the caller's transport and timeout, but never follow a redirect
+	// that could resend the secret-bearing form.
+	guarded := *client
+	guarded.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &saProofSource{
 		tokenURL:   cfg.IAMTokenURL,
 		clientID:   cfg.ClientID,
 		secretFile: cfg.SecretFile,
 		audience:   cfg.Audience,
-		client:     client,
+		client:     &guarded,
 	}
 }
 
@@ -69,16 +85,29 @@ func (s *saProofSource) Proof(ctx context.Context) (Proof, error) {
 		s.mu.Unlock()
 		return p, nil
 	}
+	if flight := s.flight; flight != nil {
+		s.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.proof, flight.err
+		case <-ctx.Done():
+			return Proof{}, ctx.Err()
+		}
+	}
+	flight := &proofFlight{done: make(chan struct{})}
+	s.flight = flight
 	s.mu.Unlock()
 
 	p, err := s.exchange(ctx)
-	if err != nil {
-		return Proof{}, err
-	}
 	s.mu.Lock()
-	s.cached = p
+	if err == nil {
+		s.cached = p
+	}
+	flight.proof, flight.err = p, err
+	s.flight = nil
+	close(flight.done)
 	s.mu.Unlock()
-	return p, nil
+	return p, err
 }
 
 func (s *saProofSource) exchange(ctx context.Context) (Proof, error) {
@@ -116,7 +145,8 @@ func (s *saProofSource) exchange(ctx context.Context) (Proof, error) {
 	if err := json.Unmarshal(body, &tok); err != nil {
 		return Proof{}, fmt.Errorf("tokengateway: parse token reply: %w", err)
 	}
-	if tok.AccessToken == "" || tok.ExpiresIn <= 0 {
+	if tok.AccessToken == "" || !strings.EqualFold(tok.TokenType, "Bearer") ||
+		tok.ExpiresIn <= 0 || tok.ExpiresIn > int64(maxProofTTL/time.Second) {
 		return Proof{}, errors.New("tokengateway: token reply carries no usable proof")
 	}
 	return Proof{Bearer: tok.AccessToken, ExpiresAt: time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second)}, nil

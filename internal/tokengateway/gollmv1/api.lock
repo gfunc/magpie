@@ -1,5 +1,6 @@
 source_repo	gitlab.f.uco.com/p/devops/nano/gollm
 source_commit	03f3217368c1045ac8a671d584a5b6f878681de8
+redistribution	local private snapshot only; upstream has no LICENSE; redistribution requires owner/operator permission
 go_version	go1.23.10
 protoc_version	libprotoc 36.2
 protoc_gen_go_version	v1.36.11
