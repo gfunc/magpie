@@ -14,6 +14,7 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/tokengateway"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -43,6 +44,10 @@ func (s *Server) retrieve(path, operation string) http.HandlerFunc {
 		json.Unmarshal(req["model"], &asked)
 		if asked == "" {
 			writeError(w, provider.Chat, 400, "name the model: \"model\" is a magpie model id, as /v1/models lists them")
+			return
+		}
+		if id, ok := tokengateway.Target(asked); ok && s.tokenGatewayEnabled() {
+			s.serveTokenGatewayRetrieval(w, r, path, body, id, start)
 			return
 		}
 		s.serveRetrieval(w, r, path, operation, start, asked, &jsonRetrieval{req: req, embeds: path == "/embeddings"})

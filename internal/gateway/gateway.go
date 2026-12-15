@@ -43,6 +43,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/tokengateway"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -654,6 +655,12 @@ type Call struct {
 // Server is the gateway.
 type Server struct {
 	client *http.Client
+	// tokenGateway is the managed direct-gollm client, nil when the feature is
+	// off. tokenGatewayErr holds a configuration or startup-conflict fault so
+	// a recognized target fails closed rather than reaching a local provider.
+	tokenGateway      tokengateway.ModelClient
+	tokenGatewayClose func() error
+	tokenGatewayErr   error
 	// videoHolds are the videos whose vendor asked to wait before their
 	// status is asked again (video_busy.go)
 	videoHolds videoHolds
@@ -830,6 +837,7 @@ func New() *Server {
 		sightFile:     sightsPath(),
 	}
 	s.loadSights()
+	s.loadTokenGateway()
 	return s
 }
 
@@ -1193,6 +1201,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		// the work only it does ended with ctx: the next magpie takes it
 		releaseServing()
 		s.endStreams()
+		s.CloseTokenGateway()
 		c, cancel := context.WithTimeout(context.Background(), s.drainFor())
 		defer cancel()
 		if s.handingOver() {
@@ -2579,6 +2588,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 			data = append(data, m)
 		}
 	}
+	// the public token-gateway models under the local prefix, held to the
+	// calling key's models as the local list is
+	data = append(data, s.tokenGatewayModelObjects(r)...)
 	// a caller the gateway is shared with is told each in the fields
 	// clients read alone (models_told.go)
 	toldModels(r, data...)
@@ -3274,6 +3286,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// whose reasoning a client that doesn't keep it is given back
 	// (reasoning_recall.go)
 	r = withRecallScope(r)
+	// a recognized token-gateway target goes to the managed client, never to
+	// a stand-in, provider, or fallback; the ingress checks ran before serve
+	if id, ok := tokengateway.Target(modelOf(body)); ok && s.tokenGatewayEnabled() {
+		proto, supported := tokenGatewayProtocol(from)
+		if !supported {
+			writeError(w, from, http.StatusBadRequest, "token-gateway does not serve this protocol")
+			return
+		}
+		s.serveTokenGateway(w, r, from, proto, body, id, start)
+		return
+	}
 	// secrets go as placeholders and come back as they were; the log has
 	// what the vendor saw and said. plain is the body as the agent wrote
 	// it, for a request that goes only where the user said it may go
@@ -12943,6 +12966,14 @@ func validateModel(model string) (string, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return "", errors.New("invalid request: model must be a nonempty string")
+	}
+	if strings.HasPrefix(model, tokengateway.TargetPrefix) {
+		// a token-gateway target is recognized here, before any provider
+		// shortcut or stand-in: its id is one routing group segment
+		if _, ok := tokengateway.Target(model); !ok {
+			return "", errors.New("invalid request: token-gateway target must name one model id")
+		}
+		return model, nil
 	}
 	if p, m, ok := strings.Cut(model, "/"); ok && (p == "" || m == "") {
 		return "", errors.New("invalid request: expected provider/model with both parts nonempty")
