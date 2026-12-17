@@ -33670,6 +33670,7 @@ const I18N = {
     "magpie's models are in Copilot Chat's model picker in your JetBrains IDE, under magpie, once the IDE restarts. They need Copilot signed in to GitHub on a plan with Bring Your Own Key: Copilot Free, Pro and Pro+ have it, Business and Enterprise when the organisation's policy allows it.": "IDE를 재시작하면 JetBrains IDE의 Copilot Chat 모델 선택기에서 magpie 아래에 magpie 모델이 나타나요. Copilot이 Bring Your Own Key를 지원하는 플랜으로 GitHub에 로그인되어 있어야 해요. Copilot Free, Pro, Pro+는 지원하고, Business와 Enterprise는 조직 정책이 허용할 때 지원해요.",
     "magpie's models are in {agent}'s Chat model picker under magpie, from GitHub Copilot Chat {version}'s OpenAI Compatible provider, which it offers only while it is signed in to GitHub with a personal Copilot plan.": "magpie 모델은 {agent} Chat 모델 선택기의 magpie 아래에 있어요. GitHub Copilot Chat {version}의 OpenAI Compatible provider에서 오며, 이 provider는 개인 Copilot 플랜으로 GitHub에 로그인했을 때만 제공돼요.",
     "magpie's models are in {agent}'s Chat model picker, under magpie, in each of its profiles (VS Code 1.122 or later). If they don't show, run Developer: Reload Window in {agent}.": "magpie 모델은 {agent}의 각 프로필에 있는 Chat 모델 선택기의 magpie 아래에 있어요(VS Code 1.122 이상). 보이지 않으면 {agent}에서 Developer: Reload Window를 실행하세요.",
+    "magpie's models are in {agent}'s Manage Models page, under magpie, in each of its profiles (VS Code 1.122 or later) — enable one there to put it in the Chat model picker. List updates are picked up on their own; no window reload is needed.": "magpie 모델은 각 프로필의 {agent} Manage Models 페이지에서 magpie 아래에 있어요(VS Code 1.122 이상). 거기서 하나를 켜면 Chat 모델 선택에 들어가요. 목록 변경은 자동으로 반영되고 창을 다시 열 필요는 없어요.",
     "omp reads its settings at start-up — restart open omp sessions to use this.": "omp는 시작할 때 설정을 읽어요 — 적용하려면 열려 있는 omp 세션을 재시작하세요.",
     "{agent} in WSL {distro} builds its model list at start-up — restart it, the app-server its sessions share ({command} there) and the Codex app's WSL connection to see this.": "WSL {distro}의 {agent} 에이전트는 시작할 때 모델 목록을 만들어요 — 반영된 내용을 보려면 에이전트, 세션들이 함께 쓰는 app-server(그 안에서 {command}), Codex 앱의 WSL 연결을 재시작하세요.",
     "{agent} in WSL {distro} loads its providers at start-up — restart open goose sessions to use magpie's models.": "WSL {distro}의 {agent} 에이전트는 시작할 때 provider를 불러와요 — magpie 모델을 쓰려면 열려 있는 goose 세션을 재시작하세요.",
@@ -33901,6 +33902,7 @@ const I18N = {
     "1 image went as written: its text couldn't be read on this computer": "이미지 1개를 그대로 보냈어요. 이 컴퓨터에서 텍스트를 읽을 수 없었어요",
     "{n} images went as written: their text couldn't be read on this computer": "이미지 {n}개를 그대로 보냈어요. 이 컴퓨터에서 텍스트를 읽을 수 없었어요",
     "Unavailable": "사용할 수 없음",
+    "Kimi Code's [secondary_model] default_effort (config.toml, now {effort}) was set by hand, so its subagents run at it and not at the thinking level picked here. Clear the subagent effort to let it follow the pick.": "Kimi Code의 [secondary_model] default_effort(config.toml, 지금 {effort})는 직접 설정한 값이라 서브에이전트가 여기서 고른 thinking 레벨이 아니라 그 값으로 실행돼요. 서브에이전트 effort를 비우면 선택을 따라가요.",
   },
 };
 

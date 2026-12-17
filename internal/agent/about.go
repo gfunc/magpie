@@ -214,6 +214,10 @@ var agentAbouts = map[string]About{
 		Website:     "https://code.visualstudio.com/insiders",
 		Description: "Daily preview build of Visual Studio Code with built-in AI chat.",
 	},
+	"vscode-server": {
+		Website:     "https://code.visualstudio.com/docs/remote/vscode-server",
+		Description: "The server half of a VS Code Remote window, with Copilot Chat and custom model endpoints.",
+	},
 	"vscodium": {
 		Website:     "https://vscodium.com",
 		Description: "Community-driven, freely licensed binary distribution of VS Code.",
