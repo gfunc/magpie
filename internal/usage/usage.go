@@ -266,11 +266,9 @@ type Record struct {
 	// calls count in the totals and are told apart, and filtered, on the
 	// page.
 	Source string `json:"source,omitempty"`
-	// OwnCost is what such a client said the call cost, in USD — and what
-	// magpie's own per-request tool calls cost, which magpie records on
-	// the row itself (the DeepSeek tools APIs' search and fetch). nil when
-	// it said nothing: the call is then priced at magpie's own prices, as
-	// the gateway's calls are, and priced again when those change.
+	// OwnCost is what such a client said the call cost, in USD. nil when it
+	// said nothing: the call is then priced at magpie's own prices, as the
+	// gateway's calls are, and priced again when those change.
 	OwnCost *float64 `json:"cost,omitempty"`
 	// Credits is what the vendor said the call cost in its plan's own
 	// credits (WorkBuddy's usage.credit, #2512), nil when it said none
@@ -1042,20 +1040,14 @@ func (t *Totals) addFrom(row Row, price *catalog.Price) {
 			t.Rates = t.Rates.withSpeed(n, w)
 		}
 	}
-	if r.Input+r.Output == 0 {
-		if r.OwnCost == nil {
-			return
-		}
-		// a per-request tools call (a web_search_api, a web_fetch) spends
-		// no tokens, but its cost still counts
-		t.Cost += *r.OwnCost
+	if !r.billable() {
 		return
 	}
-	if price == nil {
+	if !r.pricedBy(price) {
 		t.Unpriced++
 		return
 	}
-	t.Cost += r.CostAt(*price)
+	t.Cost += r.costBy(price)
 }
 
 // LoopErrType is a record's ErrType for a reply magpie ended because the
@@ -1159,8 +1151,8 @@ func (g *Group) addOwn(r Record, price *catalog.Price) {
 		g.Own.Calls++
 	}
 	g.Own.Tokens += r.Input + r.Output
-	if price != nil && r.Input+r.Output > 0 {
-		g.Own.Cost += r.CostAt(*price)
+	if r.pricedBy(price) {
+		g.Own.Cost += r.costBy(price)
 	}
 }
 
