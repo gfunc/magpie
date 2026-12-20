@@ -1233,6 +1233,9 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 			// this side is found again by the fetch after this one
 			sideBase = base
 		}
+		if proto == Chat {
+			p.llamaCppEfforts(ctx, u, ms)
+		}
 		sides = append(sides, side{sideBase, ms})
 		answered[sideBase] = true
 		got[u] = true
@@ -1847,7 +1850,9 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 			// Plan beside its pay as you go): the plan's models, unasked
 			l = fetched{models: ms, base: cmp.Or(q.Base(Chat), q.Base(Anthropic))}
 		} else {
-			l, err = q.fetchOne(ctx)
+			// through the key's own proxy (AccountProxies), not the
+			// first key's that ctx came with
+			l, err = q.fetchOne(q.Via(ctx))
 		}
 		if err != nil {
 			lastErr = err
@@ -2351,6 +2356,28 @@ func (p Provider) NoAPI() func(model string) bool {
 	return func(model string) bool {
 		apis := p.apisAmong(speaks, model)
 		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) })
+	}
+}
+
+// NoAPIListed is NoAPI for a caller that has read ListedAPIs(model)
+// already and passes it in: the Providers page shows both for each model,
+// and NoAPI looked the model up in the list a second time.
+func (p Provider) NoAPIListed() func(model string, listed []Protocol) bool {
+	if p.Account != nil {
+		return func(string, []Protocol) bool { return false }
+	}
+	speaks := p.Speaks()
+	if len(speaks) == 0 {
+		return func(string, []Protocol) bool { return false }
+	}
+	return func(model string, listed []Protocol) bool {
+		// the one the user said it is asked on, as apisAmong
+		if proto, ok := p.apiSet(model); ok {
+			if proto, ok := p.modelAPIAmong(len(speaks), proto); ok {
+				return !slices.Contains(speaks, proto)
+			}
+		}
+		return len(listed) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(listed, s) })
 	}
 }
 
@@ -2864,6 +2891,33 @@ func effortsOf(m catalog.Model) []string {
 // else, for one newer than the catalog, its maker's line's
 // (catalog.KinEfforts).
 func borrowedEfforts(id string) []string {
+	memo := heldOf("borrowed efforts", newEffortsMemo)
+	memo.Lock()
+	e, ok := memo.of[id]
+	memo.Unlock()
+	if !ok {
+		e = borrowedEffortsNow(id)
+		memo.Lock()
+		memo.of[id] = e
+		memo.Unlock()
+	}
+	return slices.Clone(e)
+}
+
+// effortsMemo is borrowedEfforts' answer for each id while what it is
+// worked out from is held (heldOf: the catalog, the settings' same-as):
+// the relays a user adds list the same models, and the Providers page
+// asked each again for each relay (12 relays of 30 models: a twentieth
+// of /api/providers' CPU). Outside a request it is new for every ask.
+type effortsMemo struct {
+	sync.Mutex
+	of map[string][]string
+}
+
+func newEffortsMemo() *effortsMemo { return &effortsMemo{of: map[string][]string{}} }
+
+// borrowedEffortsNow is borrowedEfforts worked out.
+func borrowedEffortsNow(id string) []string {
 	if e, ok := catalog.ListedByBorrowed(makerCatalogs(), id); ok {
 		return e
 	}
@@ -2880,14 +2934,14 @@ func borrowedEfforts(id string) []string {
 	// claude-opus-5-5-high, grok-3-mini-fast; nianshou5 on Discord): the
 	// model's own levels, which the proxy fits a request's effort to
 	if base, ok := catalog.Unsuffixed(id); ok {
-		return borrowedEfforts(base)
+		return borrowedEffortsNow(base)
 	}
 	// a dated snapshot of a known model, as OpenAI's own list names them
 	// and a relay passing it on does (gpt-6.1-sol-2026-09-29): the model's
 	// levels. Codex offered it low, medium and high alone, no xhigh, max
 	// or Ultra (maomao_00001 on Discord)
 	if base := datedSuffix.ReplaceAllString(id, ""); base != id && base != "" {
-		return borrowedEfforts(base)
+		return borrowedEffortsNow(base)
 	}
 	return nil
 }
@@ -2962,15 +3016,17 @@ func (r Pricer) Prices(s settings.Settings, model string) (list catalog.Price, l
 
 // priceCats are the catalogs listPrice prices p's models from
 // (priceCatalogsOf), and the same without the membership catalogs.
-// kimi is p.kimiCodeMember().
+// kimi is p.kimiCodeMember(); cline and kilo are p.IsCline() and
+// p.IsKilo(), asked once for the provider rather than for each model
+// priced (each walks the provider's bases for its host).
 type priceCats struct {
-	raw, priced []string
-	kimi        bool
+	raw, priced       []string
+	kimi, cline, kilo bool
 }
 
 func (p Provider) priceCatsOf() priceCats {
 	raw := p.priceCatalogsOf()
-	return priceCats{raw, priceCatalogs(raw), p.kimiCodeMember()}
+	return priceCats{raw, priceCatalogs(raw), p.kimiCodeMember(), p.IsCline(), p.IsKilo()}
 }
 
 // listPrice is ListPrice, and where it found the price.
@@ -3008,7 +3064,7 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 	if pr, ok := p.copilotListPrice(model); ok {
 		return pr, true, pricedOwn
 	}
-	if p.clineFreeModel(model) || p.kiloFreeModel(model) || p.codexReviewFree(model) {
+	if c.cline && p.clineFree(model) || c.kilo && p.kiloFree(model) || p.codexReviewFree(model) {
 		// served at no cost: not at the price of the model it is free of
 		return catalog.Price{}, true, pricedOwn
 	}
@@ -3405,7 +3461,10 @@ var kimiCodeAPI = map[string]string{
 // provider: Anthropic makes it, so that is its maker's price, and a call
 // made from Claude Code itself is not left unpriced (hagimix on X).
 func MakerPrice(model string) (catalog.Price, bool) {
-	names := pricedNames(model)
+	// on the stack: every listed model of every provider is priced on each
+	// Providers poll, and most have one or two names
+	var buf [4]string
+	names := pricedNamesTo(buf[:0], model)
 	for _, m := range names {
 		if pr, ok := makerListPrice(m); ok {
 			return agyScoped(model, pr), true
@@ -3509,7 +3568,8 @@ func KimiCodeSessionPrice(s settings.Settings, model string) (catalog.Price, boo
 // of a call read from a session file (tariffOf), and the Sessions page of
 // a model a session names bare, which it prices at its maker's.
 func MakerPeak(model string, pr catalog.Price) catalog.Peak {
-	for _, m := range pricedNames(model) {
+	var buf [4]string
+	for _, m := range pricedNamesTo(buf[:0], model) {
 		if ds, ok := catalog.PricedBy([]string{deepSeekCatalog}, m); ok {
 			if ds.Same(pr) {
 				return catalog.PeakDeepSeek
@@ -4256,7 +4316,8 @@ func mythosFable(model string) (string, bool) {
 // PricedName is the catalog ID used for a list-price estimate. Prefer a
 // directly listed model before falling back to a documented alias.
 func PricedName(model string) string {
-	n := pricedNames(model)
+	var buf [4]string
+	n := pricedNamesTo(buf[:0], model)
 	for _, name := range n {
 		if _, ok := makerListPrice(name); ok {
 			return name
@@ -4383,6 +4444,8 @@ type Entry struct {
 	// (SetModelReasonless): it is sent none, and as a group's member it
 	// leaves the group the levels the others have
 	Reasonless bool `json:"-"`
+	// AgentsV1 carries a provider plugin's choice for this model.
+	AgentsV1 bool `json:"-"`
 	// AgentsV2 is set on a model offering Codex's Ultra that no ChatGPT
 	// account answers for (a group's: none of its members): Codex is told
 	// multi-agent V2 for it, so Ultra hands work to its agents, whose
@@ -4796,7 +4859,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 	name := cmp.Or(m.Name, m.ID)
 	e := Entry{ID: p.ID + "/" + m.ID, Model: m.ID, Family: p.Family, Name: name, Efforts: effortsOf(m), Provider: p,
 		Images: images, ImageInput: imageInput, Context: ctx, WindowSet: p.ContextOf(m.ID) > 0, MaxContext: m.MaxContext, Output: output, OutputSet: outputOf(s, p.ID, m.ID) > 0, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Tiers: m.Tiers, Released: m.Released,
-		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex,
+		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex, AgentsV1: m.AgentsV1,
 		AlwaysThinks: m.AlwaysThinks, DynamicTools: m.DynamicTools, DefaultEffort: m.DefaultEffort}
 	if lv, ok := catalog.CodexLevels(m.Codex); ok {
 		// the levels the vendor lists the model at in Codex's shape are
@@ -5193,6 +5256,18 @@ func (p Provider) WindowIn(m catalog.Model, s settings.Settings) int { return p.
 // when the user chose that (settings.ContextCapAll); any other is held to
 // the longest context the user set for every model (settings.ContextCap).
 func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
+	return p.windowListed(m, s, -1)
+}
+
+// WindowsIn is WindowIn under s and ListedWindow, the catalog asked once
+// for both: the Providers page shows the pair for each model.
+func (p Provider) WindowsIn(m catalog.Model, s settings.Settings) (window, listed int) {
+	listed = ListedWindow(m)
+	return p.windowListed(m, s, listed), listed
+}
+
+// windowListed is windowIn with ListedWindow(m) given, or -1 to ask.
+func (p Provider) windowListed(m catalog.Model, s settings.Settings, listed int) int {
 	if n := p.Contexts[m.ID]; n > 0 {
 		return s.CappedOwn(n)
 	}
@@ -5202,7 +5277,10 @@ func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
 		}
 		return s.CappedOwn(n)
 	}
-	return s.Capped(ListedWindow(m))
+	if listed < 0 {
+		listed = ListedWindow(m)
+	}
+	return s.Capped(listed)
 }
 
 // ContextOf is the context the user set for the provider's model: its own,
@@ -5236,10 +5314,29 @@ func (p Provider) replyLimit(m catalog.Model, s settings.Settings) int {
 	if n := outputOf(s, p.ID, m.ID); n > 0 {
 		output = n
 	}
-	// an agent asks for the reply limit it is told, and Command Code
-	// refuses one above its own
+	return p.heldReply(output)
+}
+
+// ReplyLimitsIn is ReplyLimitIn under s and under no settings (the
+// model's listed limit, before the user's Max output), the catalog asked
+// once for both: the Providers page shows the pair for each model.
+func (p Provider) ReplyLimitsIn(m catalog.Model, s settings.Settings) (set, listed int) {
+	output := m.Output
+	if output == 0 {
+		output = catalog.OutputOf(m.ID)
+	}
+	set = output
+	if n := outputOf(s, p.ID, m.ID); n > 0 {
+		set = n
+	}
+	return p.heldReply(set), p.heldReply(output)
+}
+
+// heldReply is a reply limit as the provider takes it: an agent asks for
+// the reply limit it is told, and Command Code refuses one above its own.
+func (p Provider) heldReply(output int) int {
 	if p.ID == CommandCodePlanID && output > CommandCodeMaxOutput {
-		output = CommandCodeMaxOutput
+		return CommandCodeMaxOutput
 	}
 	return output
 }
