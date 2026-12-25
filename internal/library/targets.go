@@ -35,6 +35,11 @@ type Target struct {
 	// but the string at this key path of the JSON file Instructions names
 	// (WorkBuddy's personalization.customPrompt): instr_field.go.
 	Field string
+	// Former are files an older magpie wrote the agent's part into, which
+	// the agent may still read: magpie's part there is taken out once the
+	// agent's own file is written, if it is still as magpie wrote it
+	// (instr_former.go).
+	Former []string
 	// Front, when it is set, is the front matter the agent needs at the
 	// top of the instructions file before it reads the text after it as
 	// instructions (Cursor's rule file: cursorFront); a file that has its
@@ -259,13 +264,22 @@ func targetOf(a *agent.Agent) *Target {
 		t.Skills = filepath.Join(d, "skills")
 	case "agy", "antigravity":
 		// Antigravity — the app and agy alike — reads its user-wide
-		// customizations from ~/.gemini/config: GEMINI.md there (as well as
-		// Gemini CLI's ~/.gemini/GEMINI.md), mcp_config.json and skills
-		// (antigravity.google/docs/rules, /mcp, /skills; agy 1.2's `mcp
-		// add` writes that file); agy 1.2 reads no mcp_config.json from the
-		// IDE's older ~/.gemini/antigravity.
+		// customizations from ~/.gemini/config: mcp_config.json and skills
+		// there (antigravity.google/docs/mcp, /skills; agy 1.2's `mcp add`
+		// writes that file); agy 1.2 reads no mcp_config.json from the
+		// IDE's older ~/.gemini/antigravity. Its global rules are
+		// ~/.gemini/GEMINI.md, ~/.gemini/AGENTS.md and their config/
+		// counterparts, every one of them read (antigravity.google/docs/
+		// rules; agy 1.6.2's changelog: "global rules being added ... more
+		// than once when ~/.gemini/GEMINI.md, ~/.gemini/AGENTS.md, or their
+		// ~/.gemini/config/ counterparts are symlinks to the same file").
+		// ~/.gemini/GEMINI.md is the one the app, agy, Antigravity IDE and
+		// Gemini CLI all read, so magpie's part goes there, once for all of
+		// them: in config/GEMINI.md, where magpie wrote it before, it was
+		// read twice beside Gemini CLI's (MEGA_COOKING on X).
 		d := filepath.Join(h, ".gemini", "config")
-		t.Instructions = filepath.Join(d, "GEMINI.md")
+		t.Instructions = filepath.Join(h, ".gemini", "GEMINI.md")
+		t.Former = []string{filepath.Join(d, "GEMINI.md")}
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
 		t.Copy = skipsLinks(a.ID)
@@ -321,15 +335,14 @@ func targetOf(a *agent.Agent) *Target {
 		files := agent.DshPatchFiles(d)
 		t.MCP = &mcpFile{Path: files[0], Also: files[1:], Format: fmtDsh}
 		t.Skills = filepath.Join(d, "skills")
-	case "ds-bot":
-		// DS Bot's own DSH (0.2.2-rc.1 in DS Bot 0.3.8) runs on its data
-		// folder as DSH_HOME (agent.dsbotHome; app/src/main.mjs), with
-		// dsh-base's plugins: dsh-agent-instructions reads AGENTS.md there,
+	case "ds-bot", "dsh-desktop":
+		// DS Bot and DataElement's DSH Desktop each run their own DSH on
+		// their own data folder as DSH_HOME (agent.dsbotHome,
+		// agent.dshDesktopHome), with dsh-base's plugins:
+		// dsh-agent-instructions reads AGENTS.md there,
 		// dsh-skill-filesystem its skills (and ~/.agents/skills), and
-		// dsh-mcp-client, in the app's installation through @deepseek-ai/
-		// dsh, takes the rows the profiles' patch lists insert: its ds-bot
-		// profile's among them, as dsh's. Its folder unknown, there is
-		// nothing to give it
+		// dsh-mcp-client takes the rows the profiles' patch lists insert,
+		// as dsh's. Its folder unknown, there is nothing to give it
 		d := a.Dir
 		if d == "" {
 			return nil
@@ -1184,8 +1197,10 @@ func wslTargetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: filepath.Join(d, "settings.json"), Format: fmtGemini}
 		t.Skills = filepath.Join(d, "skills")
 	case "agy":
+		// as targetOf's, under the distro's home
 		d := j(h, ".gemini", "config")
-		t.Instructions = filepath.Join(d, "GEMINI.md")
+		t.Instructions = j(h, ".gemini", "GEMINI.md")
+		t.Former = []string{filepath.Join(d, "GEMINI.md")}
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
 		// copies, not links to magpie's copy in the distro (linkBlind)
@@ -1763,7 +1778,7 @@ func takesCopies(id string) bool { return id == "trae-cn" || id == "juggler" }
 // before its own folder, a skill there by a name in both giving way
 // (src/skills.zig, egoist/oi 83bb6e91). Prime Agent, StepCode and Paimon
 // read it beside their own (see targetOf).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi", "prime-agent", "stepcode", "paimon"}
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "dsh-desktop", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi", "prime-agent", "stepcode", "paimon"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library
@@ -1808,7 +1823,7 @@ var agyVersion = func(a *agent.Agent) string {
 	return a.InstalledVersion()
 }
 
-// ompVersion is the version of the omp on PATH, "" when not known.
+// ompVersion is the version of the omp in use, "" when not known.
 var ompVersion = func(a *agent.Agent) string { return a.InstalledVersion() }
 
 func ompVersionFor(a *agent.Agent) string {

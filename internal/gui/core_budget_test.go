@@ -18,8 +18,8 @@ import (
 // history. Comments aren't counted, so they are never what pays for a
 // change (#5918).
 const (
-	appScriptBudget  = 1028000 // app.js alone; the fork's registry, effort-pin and fetch share of app.js over all of it, 1,013,766 code bytes measured by this test on the merged tree, rounded down to the nearest 1,000 (12-20)
-	coreScriptBudget = 1227000 // every core script, app.js included; the fork's registry, effort-pin and fetch share of the core over all of it, 1,208,985 code bytes measured by this test on the merged tree, rounded down to the nearest 1,000 (12-20)
+	appScriptBudget  = 1014000 // app.js alone
+	coreScriptBudget = 1210000 // every core script, app.js included
 )
 
 // codeBytes is how many bytes of b are code: its blank lines, its lines

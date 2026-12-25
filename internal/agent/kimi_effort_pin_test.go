@@ -65,9 +65,9 @@ func TestKimiEffortPinWritesTheHighest(t *testing.T) {
 	}
 }
 
-// The pin writes each table's own ceiling, not max literally: gpt-6.1-sol
-// offers ultra past max and must land there (the live config's four
-// ultra-topped tables sat at max with the literal pin).
+// The pin writes each table's own ceiling: even though the provider's
+// live catalog lists ultra past max, upstream's AgentEfforts strips
+// Codex-only ultra from Kimi's levels, so Kimi's own ceiling is max.
 func TestKimiEffortPinTakesEachTablesOwnCeiling(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -98,8 +98,8 @@ func TestKimiEffortPinTakesEachTablesOwnCeiling(t *testing.T) {
 			e = m["default_effort"]
 		}
 	}
-	if e != "ultra" {
-		t.Fatalf("default_effort %v, want the table's own ceiling ultra", e)
+	if e != "max" {
+		t.Fatalf("default_effort %v, want the table's own ceiling max", e)
 	}
 }
 

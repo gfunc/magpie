@@ -113,7 +113,7 @@ func (g *Group) canonicalRefs() {
 			l[i] = CanonicalRef(v)
 		}
 	}
-	for _, m := range []map[string]int{g.Weights, g.Caps} {
+	for _, m := range []map[string]int{g.Weights, g.WeightTenths, g.Caps} {
 		for k, v := range m {
 			if c := CanonicalRef(k); c != k {
 				delete(m, k)
@@ -122,6 +122,7 @@ func (g *Group) canonicalRefs() {
 		}
 	}
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, CanonicalRef)
+	g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, CanonicalRef)
 	for i := range g.Rules {
 		g.Rules[i].MapUses(CanonicalRef)
 	}

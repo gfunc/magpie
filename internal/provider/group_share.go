@@ -79,6 +79,7 @@ func sharedGroup(id string) (SharedGroup, error) {
 	g.Former = nil            // the ids it had here: another magpie's requests never asked them
 	g.ListedAs = ""           // the name this magpie's agents are given for it
 	g.RoutedAt = time.Time{}  // when the user here last changed its routing
+	g.BehindAt = nil          // and what it lists ahead of each member
 	g.First = ""              // the account here put first: another magpie has its own
 	g.Rules = slices.DeleteFunc(g.Rules, Rule.ByFolder)
 	return SharedGroup{Magpie: ShareMark, Version: ShareVersion, Group: g}, nil
@@ -503,7 +504,7 @@ func planShared(s SharedGroup, use map[string]string, over bool) (Group, Importe
 	g.ClassifyImage = false // and whether its images go to the classifier
 	g.Template = ""         // the picks as written, made of the sender's models
 	g.Former = nil          // the sender's old ids: a request here asking one means another group
-	g.RoutedAt = time.Time{}
+	g.RoutedAt, g.BehindAt = time.Time{}, nil
 	g.First = ""              // an account of the sender's put first
 	withoutMemberAccounts(&g) // and a member's own account (a text made before ShareGroup dropped them)
 	entries := providerEntries()
@@ -560,9 +561,10 @@ func planShared(s SharedGroup, use map[string]string, over bool) (Group, Importe
 	})
 	g.Ultra = slices.DeleteFunc(kept(g.Ultra), func(f string) bool { return !slices.Contains(g.Fast, f) })
 	g.Standard = kept(g.Standard)
-	g.Weights = renamedWeights(g.Weights, func(m string) string { return here[strings.TrimSpace(m)] })
+	g.renameWeights(func(m string) string { return here[strings.TrimSpace(m)] })
 	g.Caps = renamedWeights(g.Caps, func(m string) string { return here[strings.TrimSpace(m)] })
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return here[strings.TrimSpace(m)] })
+	g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, func(m string) string { return here[strings.TrimSpace(m)] })
 	if g.Routing != Manual && len(g.Off) == len(g.Members) {
 		g.Off = nil // the ones it sent to are gone: those left are on
 	}

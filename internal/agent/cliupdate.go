@@ -81,6 +81,15 @@ type CLI struct {
 	// fetched it.
 	InDesktop      bool   `json:"inDesktop,omitempty"`
 	DesktopVersion string `json:"desktopVersion,omitempty"`
+	// Managed: this is the copy of Claude Code magpie downloaded for its
+	// own runs (#7584), which magpie keeps current; HeldBack is the newest
+	// release it is held back from, one that doesn't load magpie's tap
+	// (claudecode.HeldBack)
+	Managed  bool   `json:"managed,omitempty"`
+	HeldBack string `json:"heldBack,omitempty"`
+	// OmpOld is the omp too old for something magpie would write for omp,
+	// nil with none (ompOld)
+	OmpOld *OmpOld `json:"ompOld,omitempty"`
 	// Uninstall is the command that takes the CLI away, as a person would
 	// type it: the package manager that installed it (uninstaller); ""
 	// when magpie can't be sure how it was installed
@@ -228,7 +237,16 @@ var cliSpecs = map[string]cliSpec{
 			}
 			return nil
 		}},
-	"pi": {npm: []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"}, brew: []string{"pi-coding-agent"}},
+	// pi: npm's or Homebrew's, or pi.dev/install.sh's (install.ps1), which
+	// keeps its releases in Pi's own folder and only pi update may change
+	// them (proc.PiManagedVersion)
+	"pi": {npm: []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"}, brew: []string{"pi-coding-agent"}, latest: piLatest,
+		self: func(bin, real string) []string {
+			if proc.PiManagedVersion(filepath.FromSlash(real)) != "" {
+				return piUpdate(bin)
+			}
+			return nil
+		}},
 	// omp: bun's global, or omp.sh's -Binary install, a binary of its own
 	// in ~/.local/bin (install, PI_INSTALL_DIR aside) or
 	// %LOCALAPPDATA%\omp (install.ps1), which omp update replaces with
@@ -506,11 +524,11 @@ func fromNodeModules(pkg string, scripts bool, bin, real string) *updater {
 		// prefix was left there (新v学员 on Discord)
 		u.admin = true
 	}
-	if isFile(npm) {
+	if isFile(npm) && !staleNPMShim(npm) {
 		u.path = filepath.Dir(npm) // its own node, not another on PATH
 	} else {
 		var err error
-		if npm, err = proc.Look("npm"); err != nil {
+		if npm, err = lookWorkingNPM(); err != nil {
 			return nil
 		}
 	}
@@ -555,21 +573,68 @@ func bunxNames(bin, pkg string) bool {
 	return strings.Contains(named, "node_modules/"+pkg+"/")
 }
 
+// lookWorkingNPM finds npm on PATH, skipping a leftover Windows cmd-shim
+// whose relative node_modules/npm/bin/npm-cli.js is gone by falling back
+// to the npm.cmd beside node on PATH (#10562).
+func lookWorkingNPM() (string, error) {
+	npm, err := proc.Look("npm")
+	if err != nil {
+		return "", err
+	}
+	if !staleNPMShim(npm) {
+		return npm, nil
+	}
+	// The same leftover can come first on PATH, ahead of Node's npm.
+	node, err := proc.Look("node")
+	if err != nil {
+		return "", err
+	}
+	npm = filepath.Join(filepath.Dir(node), "npm.cmd")
+	if !isFile(npm) || staleNPMShim(npm) {
+		return "", os.ErrNotExist
+	}
+	return npm, nil
+}
+
+// npm installed globally on Windows can leave npm.cmd behind when its
+// package is removed. Only its own cmd-shim or bundled npm.cmd needs this
+// relative target.
+func staleNPMShim(bin string) bool {
+	return staleNPMShimAt(bin, runtime.GOOS)
+}
+
+func staleNPMShimAt(bin, goos string) bool {
+	if goos != "windows" || !strings.EqualFold(filepath.Ext(bin), ".cmd") {
+		return false
+	}
+	const target = "node_modules/npm/bin/npm-cli.js"
+	_, err := os.Stat(filepath.Join(filepath.Dir(bin), target))
+	if !os.IsNotExist(err) {
+		return false
+	}
+	text := strings.ToLower(shimText(bin))
+	return strings.Contains(text, `"%dp0%/`+target+`"`) ||
+		strings.Contains(text, `%~dp0/`+target) ||
+		strings.Contains(text, `%~dp0`+target)
+}
+
 // shimNames says whether bin is a small script naming pkg's folder.
 func shimNames(bin, pkg string) bool { return shimSays(bin, "node_modules/"+pkg+"/") }
 
 // shimSays says whether bin is a small script with what in it, its
 // backslashes read as slashes.
-func shimSays(bin, what string) bool {
+func shimSays(bin, what string) bool { return strings.Contains(shimText(bin), what) }
+
+func shimText(bin string) string {
 	st, err := os.Stat(bin)
 	if err != nil || st.Size() > 64<<10 {
-		return false
+		return ""
 	}
 	b, err := os.ReadFile(bin)
 	if err != nil {
-		return false
+		return ""
 	}
-	return strings.Contains(strings.ReplaceAll(string(b), `\`, "/"), what)
+	return strings.ReplaceAll(string(b), `\`, "/")
 }
 
 func exe(name string) string {
@@ -732,6 +797,9 @@ func installedVersion(bin string) string {
 	if err != nil {
 		real = bin
 	}
+	if v := proc.PiManagedVersion(real); v != "" {
+		return parseVersion(v) // a small file; its launcher never changes
+	}
 	st, err := os.Stat(real)
 	if err != nil {
 		return ""
@@ -842,6 +910,21 @@ func anteLatest() string {
 		return manifestVersion(anteReleases + "stable/manifest.json")
 	})
 }
+
+// piReleases is where the Pi of Pi's install script reads its newest
+// version, as the script does; a var so tests can serve one.
+var piReleases = "https://pi.dev/api/latest-version"
+
+// piLatest is the newest version pi update would install.
+func piLatest() string {
+	return latests.get("pi:latest", "", latestFresh, 15*time.Minute, func() (string, error) { return manifestVersion(piReleases) })
+}
+
+// piUpdate updates the Pi of Pi's install script at bin, its launcher (or a
+// link to it): only that tells pi which install it is, and pi update then
+// puts the new release beside the old one. npm install -g would put a
+// second Pi next to it.
+func piUpdate(bin string) []string { return []string{bin, "update"} }
 
 // manifestVersion is the version a release manifest names:
 // {"version":"v0.4.9","binaries":{…}}.
@@ -1028,15 +1111,19 @@ func (a *Agent) CLI() (c CLI, ok bool) {
 		return a.wslCLIInfo()
 	}
 	c.App = a.AppVersion()
+	if a.ID == "omp" {
+		c.OmpOld = a.ompOld(ompInUse())
+	}
 	bin, spec := a.cliBin()
 	if bin == "" {
 		if a.ID == "claude" && a.WSL == "" {
 			c.InDesktop, c.DesktopVersion = claudeInDesktop()
-			if path, _ := claudecode.Downloaded(); path != "" {
+			if path, v := claudecode.Downloaded(); path != "" {
 				// the copy magpie downloaded for its own runs (#7584): its
 				// version is shown, and no updater is offered, as magpie
 				// keeps it current itself
 				c.Path, c.Version = path, installedVersion(path)
+				c.Managed, c.HeldBack = true, claudecode.HeldBack(v)
 				return c, true
 			}
 		}
@@ -1084,10 +1171,14 @@ func claudeInDesktop() (here bool, version string) {
 // for an agent without a CLI magpie knows or one that didn't say. Asked once
 // per binary, like CLI's; nothing is fetched. An
 // agent in a WSL distro's is what the distro's own CLI said at its probe,
-// for the kinds that ask (wslKind.version), never this machine's.
+// for the kinds that ask (wslKind.version), never this machine's. omp's is
+// that of the one in use where there are several (ompInUse).
 func (a *Agent) InstalledVersion() string {
 	if a.WSL != "" {
 		return a.wslVersion
+	}
+	if a.ID == "omp" {
+		return ompInUse().version
 	}
 	bin, _ := a.cliBin()
 	if bin == "" && a.ID == "claude" {
@@ -1132,6 +1223,9 @@ func CLIs(wait time.Duration) (out map[string]CLI, pending bool) {
 				return
 			}
 			lastCLI.Store(a.ID, c)
+			if a.ID == "omp" {
+				ompSeen(ompVersion())
+			}
 			mu.Lock()
 			out[a.ID] = c
 			mu.Unlock()
@@ -1421,7 +1515,7 @@ var runCheck = func(ctx context.Context, bin string, env []string) (string, int,
 	cmd := proc.ProbeContext(ctx, bin, "--version")
 	cmd.Stdin = nil
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	out, err := proc.CombinedOutputOf(cmd)
 	code := -1
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -1469,10 +1563,10 @@ func mendHint(u *updater, version string) string {
 var ansiRe = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 // lastLines is the last n lines of out with something on them, without
-// their colours.
+// their colours or overwritten spinner frames.
 func lastLines(out string, n int) string {
 	var keep []string
-	lines := strings.Split(ansiRe.ReplaceAllString(out, ""), "\n")
+	lines := strings.Split(termPlain([]byte(out)), "\n")
 	for i := len(lines) - 1; i >= 0 && len(keep) < n; i-- {
 		if l := strings.TrimSpace(lines[i]); l != "" {
 			keep = append([]string{l}, keep...)

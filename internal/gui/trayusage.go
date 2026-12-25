@@ -158,7 +158,8 @@ type trayChoice struct {
 // shows unpicked (trayWindows) first, by how long they run, then the rest
 // the Usage card has (trayCounted), which it shows only when picked: money
 // aside, one model's window, Cursor's Grok Bot (CrazyJal on X, which the
-// picker never offered for being aside). Every choice has a kind of its
+// picker never offered for being aside), but not a model's window that
+// mirrors its pool's (trayPoolMirror). Every choice has a kind of its
 // own. One shown unpicked keeps its span's kind ("7d") where it is the
 // only one of that span; another of that span, and every extra one, is
 // named by its model or name as well ("7d:grok bot"), so a vendor adding a
@@ -178,7 +179,7 @@ func trayChoices(q provider.SubscriptionQuota) []trayChoice {
 		cs = append(cs, trayChoice{w: w, kind: k})
 	}
 	for _, w := range q.Windows {
-		if !trayCounted(w) || slices.ContainsFunc(base, func(x provider.QuotaWindow) bool { return sameTrayWindow(x, w) }) {
+		if !trayCounted(w) || slices.ContainsFunc(base, func(x provider.QuotaWindow) bool { return sameTrayWindow(x, w) }) || trayPoolMirror(q.Windows, w) {
 			continue
 		}
 		cs = append(cs, trayChoice{w: w, kind: trayNamedKind(trayWindowKind(w), w), extra: true})
@@ -190,6 +191,18 @@ func trayChoices(q provider.SubscriptionQuota) []trayChoice {
 		dup := seen[c.kind]
 		seen[c.kind] = true
 		return dup
+	})
+}
+
+// trayPoolMirror is whether w is one model's window in a pool whose own
+// windows the card has (the agy plugins' Antigravity cards): it reads the
+// pool's most used window, so picked alone it would say nothing the pool's
+// windows don't. Settings offers the pools, as Antigravity counts its
+// quota by them (Goodwu on Discord: two Claude and four Gemini models
+// were offered beside the pools' 7 days and 5 hours).
+func trayPoolMirror(all []provider.QuotaWindow, w provider.QuotaWindow) bool {
+	return w.Model != "" && w.Pool != "" && slices.ContainsFunc(all, func(x provider.QuotaWindow) bool {
+		return x.Model == "" && x.Pool == w.Pool && trayCounted(x)
 	})
 }
 
@@ -543,7 +556,15 @@ func trayUsagePicked(lang string, ids []string, all []provider.SubscriptionQuota
 			currency, rate = trayCurrency()
 			noCost = settings.Shared().TrayNoCost
 		}
-		cards = append(cards, trayTotalCard(lang, id, trayMoney(trayTotalSum(p), noCost), currency, rate))
+		sum := trayTotalSum(p)
+		card := trayTotalCard(lang, id, trayMoney(sum, noCost), currency, rate)
+		if usage.NotCounted(sum.Calls) != nil {
+			// nothing read of the log yet is not a day with no calls (#11204)
+			card.Balance = "Σ—"
+			card.Name, _, _ = strings.Cut(card.Name, "\n")
+			card.Name += "\n—"
+		}
+		cards = append(cards, card)
 	}
 	// and the spend caps and budgets it names, by magpie's count
 	cards = append(cards, traySpendCards(lang, ids, time.Now())...)
@@ -692,6 +713,9 @@ func (m *trayTotalMemo) sum(p usage.Period, now time.Time) usage.Totals {
 		return g.sum
 	}
 	sum := trayQuerySum(p)
+	if usage.NotCounted(sum.Calls) != nil {
+		return sum // not shown, and asked again: the log may be read by then
+	}
 	m.Lock()
 	if m.got == nil {
 		m.got = map[usage.Period]trayTotalGot{}

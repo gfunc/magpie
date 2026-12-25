@@ -233,7 +233,7 @@ func decodeHandlers(handlers []map[string]any, matcher any, ms bool) decodedHook
 		typ, _ := h["type"].(string)
 		cmd, _ := h["command"].(string)
 		if (typ == "" || typ == "command") && cmd != "" {
-			d.Commands = append(d.Commands, cmd)
+			d.Commands = append(d.Commands, hookText(h))
 		} else {
 			if typ == "" {
 				typ = "?"

@@ -22,7 +22,7 @@ computed from the usage ledger and is not persisted. Window projections and
 routing summaries reuse versioned log snapshots; appends and rewrites invalidate
 them, and price/provider changes also invalidate priced projections. Single-session
 lookups use the cached identity index. Native exclusions are applied per caller.
-The kept projection goes with the Sessions page's stats, once no page has
+The kept projection goes with Usage › Sessions' stats, once no page has
 asked for two minutes or the app's page has gone away (`letGoStats`,
 `usage.ForgetGatewaySessions`); the next ask counts the ledger again. It was
 kept for the life of the process, and the start's warm-up builds it, so an
@@ -194,7 +194,16 @@ The page asks for the agent's newest 500 rows (`?limit=500`), and the next
 older sessions; `total` is the agent's rows and `more` says there are rows
 after the page. The rows are placed by their last activity first, from what
 is known of them already, and only the page's are given a title, a size and
-their calls (`usage.Vias` from the page's oldest start). One
+their calls (`usage.Vias` from the page's oldest start). The agent's own are
+placed the same way: `sessions.Manage` hands the page its rows' ids, last
+moments and conversation count (`ManagedRows`), and prices, titles and adds
+up the subagents of only the rows the page picks (`ManageAsk.Page`). The
+gateway's are read where the projection has them (`usage.GatewayRows`).
+Every one of ~11k Codex threads was made whole for the 500 shown before,
+~190 MB allocated an open. See
+[`internal/sessions/manage_page.go`](../../internal/sessions/manage_page.go),
+`TestManagePageIsPartOfTheList`, `TestManageMakesOnlyThePageWhole` and
+`TestSessionsManagePagesMergeBoth`. One
 `sessions.ReadGatewayRecords` a request indexes the recording store once
 for every title and size: each gateway row's title walked every day folder
 again before, and ~12,000 gateway sessions held the page for minutes
@@ -202,8 +211,38 @@ again before, and ~12,000 gateway sessions held the page for minutes
 and a session opened from Usage, ask for every one. See
 [`internal/sessions/gateway_records.go`](../../internal/sessions/gateway_records.go),
 `TestSessionsManagePages` and `sessions-manage-older.test.cjs`.
-It answers before a first read of a long history (hey_boyce on X: the page
-stood on its placeholder rows on its first open). A file it would read whole
+A session's details say how many requests it made and how often it called
+each tool (cheez_ai on X), on the Sessions page and in Usage's Sessions
+list. `GET /api/sessions/work?agent=&id=&via=` answers for that one session
+when its details are opened, never with the list. The tools are its parse's
+(`Days`, a subagent's in its session's), and the requests are counted from
+its own files' call readers (`ReadCallSource`), no other session's. `via` is
+the row's calls through magpie: Claude Code's, Codex's and Qoder's files
+hold those too, so the higher number stands; the others' leave them to the
+gateway, so they are added. Droid's and Grok Build's files hold a total and
+some agents' have no reader of calls: requests are 0 then, and the page
+leaves the line out. See [`internal/sessions/work.go`](../../internal/sessions/work.go),
+`TestWorkOf`, `TestWorkOfByWhatFilesSay` and `sessions-work.test.cjs`.
+With `agent=*` (`sessions.EveryAgent`) the page's rows are every agent's, in
+one order (eachg0 on X: the latest session is looked for before one knows
+whose it is). The page has it as a tab before the agents', "All",
+only while two of them have sessions, and answers an agent's own list
+otherwise; it opens on it only for a reader who picked it. Where the
+agents' tabs fit the head but not with this one too, the tabs go without
+their counts, so that nobody's became the menu for it
+(`sessions-toolbar.test.cjs`). An agent's own
+list reads what changed in all its files before it is placed; here the rows
+are placed by the parses kept, a changed file by its own time (which is never
+before its last activity), and only the files of the page's rows are read,
+then placed again (`manageEvery`): at most a page an agent, whatever the
+history. See
+[`internal/sessions/manage_every.go`](../../internal/sessions/manage_every.go),
+`TestEveryAgentReadsThePageOnly` (it counts the reads),
+`TestEveryAgentInOneList`, `TestEveryAgentWhenAnOldSessionGoesOn`,
+`TestEveryAgentWhenFilesWereTouched`,
+`TestSessionsManageEveryAgent` and `sessions-every-agent.test.cjs`.
+The management page answers before a first read of a long history (hey_boyce
+on X: the page stood on its placeholder rows on its first open). A file it would read whole
 (no parse kept, an older index, a file written over, or a Claude Code or
 Codex parse that can't be read on after a restart because its window
 wasn't kept on disk) is read behind the
@@ -263,14 +302,19 @@ where a folder would be, with "(prompt not recorded)" when no text was kept,
 so it doesn't read as a native session with an empty prompt (#2285: a Pi
 subagent whose session file is in a temp folder). Verification:
 `TestTopSessionsMarkWhatOnlyTheGatewaySaw`, `sessions-overview.test.cjs`.
-`/api/sessions` makes a row only of the gateway sessions its limit can
-show: `usage.EachGatewaySession` walks the projection newest first without
-a copy, `listedExternal` stops at the limit, and `sessions.EachMerged`
-makes each row when the merge reaches it. Every one of ~10k gateway
-sessions past the natives' cap was copied three times and made a row on
-each poll while a session grew. Verification:
+`/api/sessions` makes a row only when it is read, one at a time and in one
+row's room (`listRows` in `internal/gui/session_rows.go`): from the listing,
+the gateway's sessions the listing doesn't hold (`usage.GatewayBeside`,
+which looks the natives' keys up in the projection and stops at the limit)
+and what the gateway sent (`ViaIndex.SeenOf`), in the order
+`sessions.MergedOrder` gives. A poll takes each row's sum (`rowSum`) and
+encodes only the rows the page doesn't have, so a field added to
+`sessionJSON` or to anything in it must be read by `rowSum.session` too, or
+a page goes on showing the old value. Before, each poll while a session grew
+made all ~6,600 rows and encoded each for its hash. Verification:
 `TestSessionsListMakesOnlyTheGatewayRowsItShows`,
-`TestEachMergedMakesOnlyTheRowsItReaches`. Their
+`TestSessionsRowsAreWhatEachWasMadeOf`, `TestRowSumSeesWhatJSONShows`,
+`TestSessionsPollMakesNoRows`, `TestGatewayBesideIsWhatNoNativeHolds`. Their
 models, token totals, start/last timestamps and effective prices come from the
 same usage records used by Usage and stats endpoints.
 
@@ -399,6 +443,40 @@ lists a session's models by the model asked. Verification:
 `TestNexusAutoSpeedsByTheModelItPicked`, `TestSettledCountedAsVersioned`,
 `usage-picked-model.test.cjs`, `usage-speed-picked.test.cjs`.
 
+The rows of the Requests page and the sums of finished days (page-v1.json,
+heat-v1.json, requests-v1.bin) hold the prices they were counted at. What
+they asked is kept beside them (`catalog_asks.go`, catalog-asks-v1.json),
+and they are counted again when one of those questions is answered
+otherwise. It is asked once more when the catalog's files change and by
+each new build (`catalog.Build`, in `catalog.DiskKey`), so a magpie that
+prices what the one before had no price for corrects the days already
+counted without anyone raising a number. "No price" is an answer as a price
+is. A magpie that serves pages does both behind them (`prices_aside.go`,
+`usage.PricesAside`): it shows the figures from before, asks two seconds
+later, and only when an answer differs counts the rows, the open pages and
+the heatmap again beside them, under the new name, and shows them once all
+are there. A command that prints and ends asks and counts itself. What
+can't be read is no answer (`provider.PricesUnread`, `catalog.Unread`):
+settings.json, providers.json or plugins.json that doesn't parse, a catalog
+file gone or broken with its copy, a plugin list never given, a provider's
+kept list. Nothing is counted then, the build isn't taken as asked, and it
+is asked again after 15 seconds, doubling up to ten minutes. A plugin host
+that isn't up, or another computer's magpie that is away, answers from its
+last list. Meanwhile the asks hold a `held` question, so a magpie that
+quits halfway asks again at its next start, and an older one, which doesn't
+know the question, counts again once. Money limits are counted from the
+calls at today's prices, never from these sums. Two builds of a tree have
+one version: each is told apart by its own file's size and time, and where
+that can't be read the second asks nothing until the catalog changes.
+Verification: `TestPricesAskedBehindThePage`,
+`TestAnUpdateThatPricesTheSameCountsNothing`,
+`TestPricesThatCannotBeReadAreAskedLater`, `TestQuitWhilePricesAreAsked`,
+`TestCatalogChangedWhileDaysAreCounted`, `TestTheMagpieBeforeCountsOnce`,
+`TestTierPricesAreAsked`, `TestFinishedDaysPricedByTheNewRules`,
+`TestNewRulesCountedAfterAQuit`,
+`TestNewRulesPriceTheCallsOfAGoneSession`, `TestUnreadableCatalogChangesNoSum`,
+`TestMainNamesTheBuildForPrices`.
+
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
 `~/.claude`, a folder beside it or in the home folder whose name starts with
@@ -483,7 +561,18 @@ show it. A rename in Orca changes none of the session's files, so the
 kept listing (`keptList`) and kept ranges (`keptStats`) hold the
 generation of Orca's names (`orcaNamesGen`), which moves only when a name
 does: a turn Orca writes to its journal reads the store again but keeps
-both. Gateway-only rows take the name in `desktopExternalTitles`
+both.
+
+Both follow the files changed since they were made instead of being made
+again: `listKept.grow` makes the rows of the sessions those files are of,
+and `statsHeld.grow` the ranges' shares of them. What they make is what
+reading every file would, which `TestListGrown` and `TestStatsGrown`
+compare after each of many random changes; a field a row takes from
+another session has to put that session among those made again. A change
+`grow` can't follow (an Antigravity database, a full listing that lost a
+row) and a listing older than a minute are read in full.
+
+Gateway-only rows take the name in `desktopExternalTitles`
 ([`external.go`](../../internal/sessions/external.go)), before the
 recorded first prompt. Routing's `/api/gateway/session-titles` (`Titles`)
 names a chat whose CLI transcript is gone. [`CodexNames`](../../internal/sessions/codex_titles.go)
@@ -777,8 +866,9 @@ is written (`readsAllInTests`).
 `/api/sessions/reads` (GET; POST `{all, agents}`) in
 [`sessions_reads.go`](../../internal/gui/sessions_reads.go) gives the
 choice and the agents found (`sessions.Found`, by a stat of each agent's
-folder, nothing in it read; WSL distros are not looked into, Allow all
-covers them), and `sessions/manage` carries the same as `reads`. While
+folder, nothing in it read; then those found only in a WSL distro,
+`wslFound`, by the same stat as the distro's last listing took it,
+`wslFoundIn`), and `sessions/manage` carries the same as `reads`. While
 `asked` is false the Sessions page shows the consent (`consentCard` in
 the sessions plugin, a card as wide as the gateway conversations card,
 which shows beside it since manage lists gateway sessions before any
@@ -1431,6 +1521,15 @@ for the line filter), `TestContainsFold`, `TestMayHoldSkipsAFileWithoutTheWords`
 `TestGatewayTitleAndSearch`, `TestSessionsSearch*`; browser
 `sessions-search.test.cjs`.
 
+`agent=*` searches every agent's sessions, for the page's list of them all
+(`searchEvery`). Reading each agent's files from the start for every query
+would take minutes, so their own are looked up in the index of what was said
+(`SearchSaid`, below), with `indexed` of `listed` in it and `listing` while
+they are still being found; the page says so and asks again every 3 s, as it
+does for Other agents, which that list has no need of. Sessions seen only
+through the gateway aren't in the index and are read as above. Each hit names
+its `agent`: two agents can hold one session id. `TestSessionsSearchEveryAgent`.
+
 With `only=typed` (on `/api/sessions/search` and `/api/sessions/said`) only
 what the user typed in each turn is searched (choco9527 on Discord: a team's
 12.7k gateway sessions all matched a word their system prompt, or the history
@@ -1471,15 +1570,18 @@ browser `sessions-search-typed.test.cjs`.
 The same search over every agent at once (cryingLiu on X) can't read the
 files each query: this computer's Claude Code history alone is 29 GB in
 7,390 files. `sessions.SearchSaid` asks an index of the words said in them,
-`said-v3.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
+`said-v4.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
 only which words are in which session (`content=''`, `detail='none'`; the
 user's and the model's text, and each tool's call and answer, `indexed`,
 each also with its URL escapes undone). `said-v1.db` held the text alone,
 so a domain or a word only a command or its output had was found by
 nothing (cryingLiu on X); `said-v2.db` held the words as written, so
 `%2Fapi.example.com` was `2fapi` and `api` didn't find it (lucgry on
-Discord). Both are deleted when `said-v3.db` is opened (`saidOld`) and the
-new one is made again. It is made the first
+Discord); `said-v3.db` said which session has the words but not where in
+it, so a search read the whole file of each, 11 GB of one, and it held the
+base64 of the pictures a Codex tool answered with (18 GB of an 18,181
+session history's words, 80 MB without). They are deleted when
+`said-v4.db` is opened (`saidOld`) and the new one is made again. It is made the first
 time a search asks, in the background, the newest sessions first, from the
 sessions `sessions.json` already lists (`saidSessions`), and brought up to
 date by the next search more than 10 s on (`saidStale`): a Claude Code or
@@ -1493,8 +1595,23 @@ a cold `sessions.json`) it says `listing` instead, so neither the page nor
 the MCP server reads an empty first answer as "no session says it". Words are letter-or-digit runs matched by their start
 (`auth` finds `authentication`); Chinese, Japanese and Korean go as each
 two characters side by side (`saidWords`, `saidTerms`). The index only says
-which sessions are worth reading: those are read newest first with
-`SearchSession` for the hit and the words round it, to `limit` hits.
+which sessions are worth reading: those are read newest first
+(`searchFound`) for the hit and the words round it, to `limit` hits. A row
+holds the words of up to 50,000 distinct ones (`saidChunk`) and, of a file
+that only grows (`saidGrows`), of 4 MB of it (`saidRowBytes`), with where
+those lines are (`chunks.lo`, `chunks.hi`). A part's words are all in one
+row, so a search asks for rows that hold every term and reads their lines
+alone (`searchLines`); another session, or a file shorter than the index
+read or moved since, is read whole with `SearchSession`.
+A Claude Code line is read in one pass (`ccSaidLineOf`), for the index, a
+search and an opened transcript alike: a tool's second copy of its answer
+(`toolUseResult`), a picture's base64 and the message of a line that is
+neither the user's nor the model's are passed over and copied nowhere, and a
+line it isn't sure of (a member twice, in other letters, of another kind) is
+left to encoding/json (`TestClaudeLineAsBefore`).
+After 6 s of reading (`saidReadMost`) a search with a hit gives what it has,
+in the middle of a session too; one with none yet reads the session it is at
+to its end or first hit.
 `SaidFound.Cut` says there may be more, and `Slow` that the reads ran out
 of time; `SaidText` then names the most one search gives (`TextHow.Most`)
 and how to narrow it (`TextHow.Narrow`), and never says to ask for a
@@ -1780,6 +1897,37 @@ summary and gets the ledger filtered to its own `CallerKey`, with its filter
 lists cut to its own rows (`usageapi.OwnPage`): the ledger's facets are drawn
 from every call in the period, so without the cut they would name other keys.
 `TestUsageOverGateway` covers both, and a red when either cut is removed.
+Both read their query strictly
+([`internal/usageapi/params.go`](../../internal/usageapi/params.go),
+`SummaryQuery`, `ReadRequestsQuery`): a parameter not in the route's list,
+a period `Period.Known` doesn't take, or a `day`, `route`, `via`, `offset`,
+`limit`, `failed`, `retried` or `stream` it can't read is a 400 with the
+parameter in `param` (`refuseParam`), never the 30-day default. Before,
+`PeriodOf` read `period=1d` and an unknown `last=24h` as 30 days, so a
+dashboard summed 271,080 calls as a day's (#10921, jinpwng on X;
+`TestUsageParamsRefused`). The window's `/api/usage` reads stay lenient
+(`PeriodOf`, `FilterOf`): the GUI writes them. `magpie usage` names a
+period or flag it doesn't take too, and points a `1d` at `--last 1d`.
+The summary takes the ledger's `agent`, `callerKey`, `model`, `provider`,
+`account`, `purpose` and `computer`, all kept together
+(`usage.SummarizeWhere`, `usageapi.StateWhere`): a narrowed summary is
+worked out again on each read from the log snapshot, as a picked range is
+(`whereSummary`, `summarizeKept` filters after the rename and the user's
+clears, so a call is named in its group as with no filter), and never
+enters the summary cache; an empty filter is the cached `Summarize`.
+`magpie usage --agent/--key/--model/--provider/--account` read the same
+filter through `SummariesWhere`, which filters the agents' own calls too.
+An agent pick goes through `usage.ReportedAs` (`usageapi.AgentPicks`), so
+`Infinitary` as the app's User-Agent spells it is the rows' `infinitary`,
+and `agent=a&agent=b` keeps either (`picksParam`). A held key still gets
+no summary, and its `callerKey` is forced on the ledger whatever it names
+(#10921, jinpwng on X; `TestUsageFiltersCombine`,
+`TestUsageFiltersTogether`).
+`cache_hit_rate` on the summary, its groups and a ledger page is
+`usageapi.HitRate`, the same `Totals.HitRate` the Usage page and the CLI's
+`cache hit` read: cache_read over input + cache_read + cache_write less
+cache_unknown, and nil, left out, when nothing is left
+(`TestUsageCacheHitRate`).
 `TestUsageSummaryIsGatewayOnlyAndRequestsIncludeSessions` fixes the two
 scopes over the real gateway handlers and `lanGuard` (#8311, zane668).
 A page of the ledger, the heatmap and a key's own page take a turn before
@@ -1915,8 +2063,22 @@ is a long context, not a leak. The prompt reader (`promptOf`, already run off
 the request path by `inspectPrompt`) adds each piece's length as it reads it
 into `Prompt.sent`: the system prompt (with skills and memory), the tools'
 definitions, images, and everything read (`all`). A tool result shared by the
-files it read counts once (`again`). `upParts` scales those to the bytes
-that went on the wire into the row's `UpParts`. A row gets none when its
+files it read counts once (`again`). A conversation of 32 KB or more is read
+on from where the request before it left off: what its first messages came to
+is kept by a hash of their bytes (`promptPast`,
+[`prompt_past.go`](../../internal/gateway/prompt_past.go)): the sizes and the
+names of the tools and files, not the text. 32 readings of at most 2 MB
+(`pastMost`, `TestPromptPastIsBounded`) are kept, and none in a gateway at
+rest. The last six messages, the system prompt and the tools are read every
+time (`TestPromptReadOnIsTheWholePrompt`). The facts a request is routed by
+(`bodyFacts`: its turn, folder, and whether it is a compaction) are read on
+the same way (`factsPast`,
+[`facts_past.go`](../../internal/gateway/facts_past.go)), from a place where
+the model had just spoken and the user or a tool speaks next. What can't be
+told apart there is read whole
+(`TestFactsReadOnAreTheWholeRequests`). `upParts`
+scales those to the bytes that went on the wire into the row's `UpParts`. A
+row gets none when its
 bytes up aren't its body's: a Responses WebSocket delta, a body whose images
 went as files, or a body not read. The request page keeps the parts in
 255ths of `UpBytes` in the packed row (`upMix`, flag `rowUpParts`, still 152
@@ -1948,7 +2110,12 @@ name, and read once as WorkBuddy's when it is a link to `~/.workbuddy`:
 Code's (#1779; its sessions are on the Sessions page too, from the same
 `projects/<cwd>/<id>.jsonl` files read as WorkBuddy's, resumed with
 `codebuddy --resume <id>` and deletable, #2657: `TestCodeBuddy`,
-`TestCodeBuddySessionsListedUnderTheirName`), MiniMax Code's (#1605), Kimi Code's (#1607,
+`TestCodeBuddySessionsListedUnderTheirName`; `workbuddyLine` counts
+`Prompts` via `wbPrompt`, `Replies` deduplicated by
+`providerData.messageId` via `StateMore.ReplyMsg` across multi-line and
+pure tool-call turns, `function_call` tool calls including subagents,
+and `Skills` from the `Skill` tool and routed `Read` calls via
+`routedSkill`, #10987: `TestWorkBuddyToolsAndSkills`), MiniMax Code's (#1605), Kimi Code's (#1607,
 [`calls_kimi.go`](../../internal/sessions/calls_kimi.go)) and Pi's,
 Raft's Pi agents' and omp's, here and in WSL (#1951,
 [`calls_pi.go`](../../internal/sessions/calls_pi.go)), and Qoder's and
@@ -2079,6 +2246,27 @@ agent's launch command (the gateway's variables and `--model`) with
 Subagents (`parent_conversation_id`) are not read. On Windows, agy's
 conversations in a WSL distro's `~/.gemini/antigravity-cli` are read with
 the distro's other sessions (`wslScan`, `TestWSLAntigravityApp`).
+OpenCode's in a WSL distro (uk.jent on Discord) are read from
+`~/.local/share/opencode` there, `opencode.db` or an older OpenCode's
+`storage/` files, by
+[`opencode_wsl.go`](../../internal/sessions/opencode_wsl.go): listed and
+transcribed, resumed through `wsl.exe`, their calls on Usage. SQLite
+can't take a WAL database's locks over `\\wsl.localhost`, so the database
+is opened by `OpenUntouched`, in place while its `-wal` is empty, else from
+a copy of the two. One opened serves every read until none came for two
+minutes (`wslOCIdle`), and a changed database is copied again after a
+minute for each 50 MB of it at the soonest (`wslOCEvery`), so what is new
+in a large one shows that much later. The distro's listing keeps each
+session's parent, subagent kind and call size, so a stopped distro's stay
+as they were and nothing opens the database for a listing. One that can't
+be opened keeps the sessions it had. A `$XDG_DATA_HOME` or `$OPENCODE_DB`
+set in the distro isn't seen from Windows. Such a session can't be deleted
+from the Sessions page (`rowDeletable`): OpenCode's are deleted by its own
+command, and the one on Windows has Windows' sessions. Verification:
+`TestWSLOpenCode`, `TestWSLOpenCodeSubagentKind`,
+`TestWSLOpenCodeStopped`, `TestWSLOpenCodeCopies`,
+`TestWSLOpenCodeCopyCloses`, `TestWSLOpenCodeUnreadable`,
+`TestWSLOpenCodeFound`.
 Cindy runs agy ACP as a plugin with an isolated data folder for each
 Antigravity account. `cindyAgyDirs` lists
 `<Cindy data>/owners/*/plugin-engine-accounts/_root__cindy-antigravity-acp/agy/*/.gemini/antigravity-cli`,
@@ -2571,6 +2759,15 @@ recorded the relayed helpers unmarked (recih, #7852). The header counts
 only on a magpie's request, so a direct one that sets it is not taken for
 Claude Code's.
 
+An agent's request to name its conversation is told the same way, by the
+prompt it opens with (`titling`, titling.go): DeepSeek Harness's, OpenCode's,
+Qwen Code's and omp's say nowhere else what they are for. The row's Kind is
+`title`, under the Title purpose with Codex's own, which names itself in a
+header. A prompt quoted by the user, or more than `compactLead` bytes into
+the system prompt, stays a turn. The fact is read with the compaction's
+(`bodyFacts`), and marks the kept conversation's turn too. Another agent's
+title prompt goes into `titleSystems`, copied from its release.
+
 A requests page also holds `BigWrite` (big_write.go): the gateway-served
 row that wrote the most to the cache, kept per chunk (`chunkPart.big`) and
 merged as the cells are. Rows read from session files have no request to
@@ -2879,6 +3076,20 @@ all history. The existing `models` field and session statistics keep their prior
 aggregation and meaning.
 These are fields on the existing API responses; no endpoint or statistics
 structure is added.
+
+The Sessions tab counts a Git repository as one project, whichever clone or
+worktree a session ran in ([`session_repos.go`](../../internal/gui/session_repos.go),
+cheez_ai on X). The stats answer carries `repos` (folder to `host/owner/name`,
+only for folders whose repository is known) and, with usage synced from other
+computers, `others`: what each used in a repository over the same range
+([`usage.OthersRepoUse`](../../internal/usage/shared_use.go), kept a day at a
+time and read again only for a day that changed). Everything else in the answer
+stays per folder and this computer's. `/api/sessions/overview?repo=` narrows to
+a repository's folders as `cwd=` does to one. Folders are looked up by
+[`gitrepo.Keys`](../../internal/gitrepo/known.go): each once, off the reader's
+goroutine, and kept in `repo-folders.json` (0600, bounded, never synced). A
+folder that is gone or can't be read is unknown, never "no repository", and
+stays its own project. No `git` is run.
 
 In the Usage request APIs, `session_role` classifies the canonical Codex actor as
 `main`, `subagent` or `unknown`. For a confirmed identity, `session` is its root

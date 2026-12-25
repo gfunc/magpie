@@ -745,7 +745,7 @@ func TestKimiHooksFoundOfTheUsersOwn(t *testing.T) {
 		}
 	}
 
-	if _, err := ImportHooks([]string{fifth.Key}); err == nil || !strings.Contains(err.Error(), "it can only be removed") {
+	if _, err := ImportHooks([]string{fifth.Key}); err == nil || !strings.Contains(err.Error(), "bringing it in would change it") {
 		t.Errorf("a block with a fifth key was brought in: %v", err)
 	}
 	// one in magpie's shape is, its entry left exactly as the file has it

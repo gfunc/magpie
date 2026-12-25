@@ -53,9 +53,15 @@
   function post(win, msg) { win?.postMessage({ magpie: 1, ...msg }, "*"); }
 
   // the theme or the language changed: every page open is told
+  // Read only when a frame is there to hear it: theme() reads the computed
+  // style, and run on every write to <html>'s style it laid the whole open
+  // page out again at once (jimlee0824v2 on X). A frame that says hello
+  // later is sent the theme then
   function pushTheme() {
+    const to = [...pages.values(), ...panels.values()].filter((p) => p.hello);
+    if (!to.length) return;
     const data = theme();
-    for (const p of [...pages.values(), ...panels.values()]) if (p.hello) post(p.frame?.contentWindow, { event: "theme", data });
+    for (const p of to) post(p.frame?.contentWindow, { event: "theme", data });
   }
   new MutationObserver(pushTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang", "class", "style"] });
   // the look's stylesheet taken again (appearance.js lookPaint): a picture
@@ -154,7 +160,7 @@
         // a panel is told where it is: the provider whose editor it is in;
         // a page served to a browser, where its local service is through
         // this server (pageservice.go), relative to the page
-        return { ...theme(), context: p.context || {}, service: (!p.context && e.service) || "", visible: p.shown ?? true };
+        return { ...theme(), panel: !!p.context, context: p.context || {}, service: (!p.context && e.service) || "", visible: p.shown ?? true };
       case "theme":
         return theme();
       case "options.get":
@@ -174,6 +180,20 @@
       // pluginlink.js says when a page may
       case "plugin.open":
         return import("./pluginlink.js").then((x) => x.fromPage(p, m));
+      // external http(s) link from a sandboxed frame (chen on Discord):
+      // handled before any await so magpie web's window.open stays inside
+      // the click's user activation
+      case "url.open": {
+        let u, s = m.params?.url;
+        try { if (typeof s === "string" && s.length <= 4096) u = new URL(s); } catch {}
+        if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.origin === location.origin) throw new Error("magpie.open: external http(s) only");
+        if (document.hidden || !(p.context ? p.frame.isConnected && p.frame.offsetParent : view === p.entry.key && p.shown !== false)) throw new Error("magpie.open: only while seen");
+        if (!document.hasFocus() || document.activeElement !== p.frame || navigator.userActivation?.isActive === false) throw new Error("magpie.open: only on the reader's click or key in the page");
+        if (Date.now() - p.openedUrl < 500) throw new Error("magpie.open: one link at a time");
+        p.openedUrl = Date.now();
+        await api("open", { url: u.href });
+        return { ok: true };
+      }
       // what the frame can't reach itself (a file, the clipboard): the
       // window does it, in pageshare.js, loaded the first time
       case "asset":
@@ -321,7 +341,7 @@
       if (part) part.title = titled(e);
       let b = nav.querySelector(`button[data-plugin-page][data-view="${e.key}"]`);
       if (!b) b = tab(e);
-      else b.querySelector("span").textContent = titled(e);
+      else b.querySelector(":scope > span").textContent = titled(e);
       b.classList.toggle("on", view === e.key);
       // in the place of the built-in page it replaces, which steps aside
       // (and the reader on it is taken to the plugin's); else in the

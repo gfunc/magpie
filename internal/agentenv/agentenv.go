@@ -129,7 +129,8 @@ var Vars = []string{
 	// named profile's folder (~/.openclaw-<profile>) and its own ~
 	"OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_PROFILE", "OPENCLAW_HOME",
 	// MiMo Code, MiniMax Code, OpenHanako, Hermes, dsh, WorkBuddy, CodeBuddy Code
-	"MIMOCODE_HOME", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR", "HANA_HOME", "PASEO_HOME", "HERMES_HOME", "DSH_HOME",
+	"MIMOCODE_HOME", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR", "HANA_HOME", "PASEO_HOME", "HERMES_HOME", "DSH_HOME", "DSH_DESKTOP_NEXT_HOME",
+
 	// dsh-web's search provider, which magpie leaves to the user when set
 	"DSH_WEB_SEARCH_PROVIDER",
 	"WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR",
@@ -190,6 +191,8 @@ var Vars = []string{
 	// mise's and asdf's folders, whose shims stand for an agent's CLI and
 	// whose installs hold the Node versions it is under
 	"MISE_DATA_DIR", "ASDF_DIR",
+	// Tern's folder, which holds the omp it installs (proc.ternOmp)
+	"TERN_CONFIG_DIR",
 	// cargo's folder, whose bin holds an rtk cargo installed: the Library
 	// finds rtk there and upgrades it with cargo (cargoBins)
 	"CARGO_HOME",

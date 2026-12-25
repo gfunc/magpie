@@ -15,7 +15,8 @@ import (
 // (UserBinDirs), else, on Windows, on the PATH the registry has now, which
 // a magpie started before the tool was installed doesn't have (#839: the
 // Claude sign-in said Claude Code wasn't installed, its installer having
-// put claude.exe in ~/.local/bin after magpie started). A version
+// put claude.exe in ~/.local/bin after magpie started), else in the folder
+// its own installer keeps it in (ownDirs). A version
 // manager's wrapper script found there is given as the program it runs
 // (Unwrap). "" when none. Where it is on PATH is kept while those folders
 // are unchanged (LookPath); Unwrap keeps its own answer by the script's
@@ -25,7 +26,7 @@ func FindTool(name string) string {
 		if p, err := lookPath(name); err == nil {
 			return lookAnswer{path: p}
 		}
-		dirs := findDirs()
+		dirs := findDirsFor(name)
 		if !mayBeIn(name, dirs) {
 			return lookAnswer{}
 		}
@@ -40,6 +41,11 @@ const sandboxVar = "MAGPIE_TEST_SANDBOX"
 // Isolated reports whether this is a test binary testenv isolated, where
 // nothing of the machine's own (its folders, its registry) is read.
 func Isolated() bool { return os.Getenv(sandboxVar) != "" }
+
+// SystemRoot is where SystemDirs puts the machine's own paths: "" as they
+// are, else the isolated test's home they lie under. What is made from
+// SystemDirs may be kept while it stays the same.
+func SystemRoot() string { return os.Getenv(sandboxVar) }
 
 // SystemDirs are paths of the machine's own, outside any home (Homebrew's
 // /opt/homebrew/bin, /usr/local/bin, an app in /Applications, the
@@ -190,7 +196,7 @@ func FindTools(name string) []string {
 				}
 			}
 		}
-		if more := findDirs(); mayBeIn(name, more) {
+		if more := findDirsFor(name); mayBeIn(name, more) {
 			for _, d := range more {
 				add(toolIn(name, runtime.GOOS, []string{d}))
 			}

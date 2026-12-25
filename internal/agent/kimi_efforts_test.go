@@ -455,7 +455,7 @@ func TestKimiPickStaysOutOfTheModelTables(t *testing.T) {
 }
 
 // A table holding the model's vendor default with no record of it (dev's
-// gpt-6.1-sol kept ultra through a sync: magpie wrote that ultra before it
+// gpt-6.1-sol kept max through a sync: magpie wrote that max before it
 // kept records, and the record-less read mistook it for the user's
 // hand-set) is magpie's own again: the record is kept and the vendor's
 // default is written. A value that is neither high nor the vendor default
@@ -466,8 +466,8 @@ func TestKimiUnrecordedVendorDefaultIsMagpiesOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := catalog.SaveLive("uco", "https://example.test/v1", []catalog.Model{
-		{ID: "gpt-6.1-sol", Efforts: []string{"low", "high", "ultra", "max"}, DefaultEffort: "ultra"},
-		{ID: "gpt-6.1-terra", Efforts: []string{"low", "high", "ultra", "max"}, DefaultEffort: "ultra"},
+		{ID: "gpt-6.1-sol", Efforts: []string{"low", "high", "max"}, DefaultEffort: "max"},
+		{ID: "gpt-6.1-terra", Efforts: []string{"low", "high", "max"}, DefaultEffort: "max"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestKimiUnrecordedVendorDefaultIsMagpiesOwn(t *testing.T) {
 		return out
 	}
 	// the vendor's default is what a table holds
-	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "ultra" {
+	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "max" {
 		t.Fatalf("the vendor's default: %v", got)
 	}
 	// a table whose record was lost (a magpie from before records kept),
@@ -510,10 +510,10 @@ func TestKimiUnrecordedVendorDefaultIsMagpiesOwn(t *testing.T) {
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "ultra" {
+	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "max" {
 		t.Fatalf("unrecorded value the rule writes: %v", got)
 	}
-	if r := kimiWrote(path)[`models."magpie/uco/gpt-6.1-sol"`]["default_effort"]; r != "ultra" {
+	if r := kimiWrote(path)[`models."magpie/uco/gpt-6.1-sol"`]["default_effort"]; r != "max" {
 		t.Fatalf("the re-owned table was not recorded: %v", kimiWrote(path))
 	}
 	// a hand-set value that is neither high nor the vendor default is the
@@ -533,11 +533,11 @@ func TestKimiUnrecordedVendorDefaultIsMagpiesOwn(t *testing.T) {
 		t.Fatalf("hand-set value with no record replaced: %v", got)
 	}
 	// and with the record kept, the value the record names is magpie's own
-	edit.SetTOMLKey(path, `models."magpie/uco/gpt-6.1-sol"`, "default_effort", "ultra")
+	edit.SetTOMLKey(path, `models."magpie/uco/gpt-6.1-sol"`, "default_effort", "max")
 	if err := a.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "ultra" {
+	if got := efforts(); got["magpie/uco/gpt-6.1-sol"] != "max" {
 		t.Fatalf("recorded value replaced: %v", got)
 	}
 }

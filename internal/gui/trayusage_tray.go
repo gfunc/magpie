@@ -78,7 +78,8 @@ func (h *host) watchTrayUsage() {
 				// and the background refresh (provider.ReadEvery)
 				ctx = provider.ReadEvery(ctx, trayUsageEvery())
 			}
-			trayReadCards(ctx, settings.Load().TrayUsages)
+			// the accounts shown are read first, and the rest wake it again
+			trayReadCards(provider.InParts(ctx), settings.Load().TrayUsages)
 			cancel()
 			// what is ticked now, a tick made during the read too (a card
 			// ticked then is read again on the wake the tick left)
@@ -177,7 +178,7 @@ func (p *trayPaint) put(s settings.Settings, lang string, cards []provider.Subsc
 			if p.drawn {
 				p.drawn = false
 				trayImageHide()
-				h.tray.SetTemplateIcon(trayIcon)
+				h.setBird(h.restFrame())
 			}
 			h.tray.SetLabel(label)
 		}
@@ -196,7 +197,7 @@ func (p *trayPaint) put(s settings.Settings, lang string, cards []provider.Subsc
 	// second when nothing shown has changed (trayServedGap).
 	if len(cells) > 0 && (!served || now != p.drawnAs) {
 		p.drawnAs = now
-		bird := trayIcon
+		bird := h.restFrame() // held while requests are in flight
 		if s.TrayNoBird {
 			bird = nil // the cards alone
 		}

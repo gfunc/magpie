@@ -3,6 +3,7 @@ package plugin
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -25,9 +26,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/helperexe"
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
@@ -76,6 +79,9 @@ type message struct {
 	Title    string `json:"title"`
 	Variant  string `json:"variant"`
 	Count    int    `json:"count"`
+	// Spec is a "loading" event's plugin, the one whose load is next; ""
+	// says the loads begin (about in host.js)
+	Spec string `json:"spec"`
 	// Again is an "auth" event's account signed in already and only
 	// saved again: a token renewed, a field its plugin keeps beside it
 	Again bool `json:"again"`
@@ -218,10 +224,15 @@ var (
 	// and maxHeadEntries entries, counted the same on both sides. It keeps a
 	// vendor's unbounded header set from being a free 0-charge line. A head
 	// handed to its caller is the caller's to hold besides.
-	maxHeadBytes       = 64 << 10
-	maxHeadEntries     = 256
-	headEntryCost      = 4 // a name/value pair's JSON punctuation
-	errTooManyCalls    = errors.New("too many plugin calls are in flight; try again shortly")
+	maxHeadBytes   = 64 << 10
+	maxHeadEntries = 256
+	headEntryCost  = 4 // a name/value pair's JSON punctuation
+	// ErrTooManyCalls is returned when magpie's local plugin host cannot admit
+	// another call within streamWait because all local call or stream slots are
+	// occupied (#10946). It is local host capacity, never an upstream provider
+	// failure or overload, and must not contain vendor-overload words.
+	ErrTooManyCalls    = errors.New("magpie local plugin host capacity reached: all plugin call slots are busy")
+	errTooManyCalls    = ErrTooManyCalls
 	errProtocolOverrun = errors.New("the plugin sent more of a reply than the host credited; that request was given up on")
 	errHostGone        = errors.New("the plugin host is gone")
 	// errHostStopping is a call a host turned away because it was being
@@ -501,6 +512,8 @@ type host struct {
 	dead     chan struct{}
 	err      error
 	loaded   []Loaded
+	// loading is the "loading" events so far, under mu (whileLoading)
+	loading []string
 	// renewing is how many sign-ins the host is renewing: stop lets them
 	// end, their new tokens saved, before it kills the host
 	renewing atomic.Int32
@@ -526,7 +539,10 @@ type host struct {
 	// stopping is set, under mu, before the child's stdin is closed: admit
 	// takes no call after it. A caller handed the host just before it was
 	// retired idle had its call written to the closed stdin (#9495).
+	// stopCh is closed once when stopping transitions to true so callers
+	// waiting on full call/stream slots wake immediately (#10946).
 	stopping bool
+	stopCh   chan struct{}
 	// failOnce makes the one failure that ends the host run once, whatever
 	// noticed it (the stdout reader or the stdin writer).
 	failOnce sync.Once
@@ -724,6 +740,12 @@ type writeReq struct {
 type Loaded struct {
 	Spec  string `json:"spec"`
 	Error string `json:"error,omitempty"`
+	// Ended is the call by which it would have ended the host while it
+	// loaded, "process.exit(1)" (refuse in host.js), Error saying so
+	Ended string `json:"ended,omitempty"`
+	// Crashed says the host died as it loaded, and was started without it
+	// (startWithout), Error saying how
+	Crashed bool `json:"crashed,omitempty"`
 	// Provides are the provider ids its auth hooks sign in to
 	Provides []string `json:"provides,omitempty"`
 	// ServedBy is, for each of them another plugin signs in to and
@@ -1034,6 +1056,9 @@ func Restart() { RestartFor() }
 // (listScope). No spec is every plugin, as Restart. Each update had
 // every plugin listed again, every vendor asked.
 func RestartFor(specs ...string) {
+	// one of them the host died loading is given another try
+	letIn(specs...)
+	lookAgain()
 	// the next host loads the plugins as they are now: what this magpie
 	// installed is not another magpie's change (checkList)
 	seeList(true)
@@ -1091,11 +1116,20 @@ func (h *host) retire() {
 // or retiring call, so a call whose body is still draining counts too. The
 // check and the stop are one step under h.mu, where admit takes a slot: a
 // call admitted after it was found idle is never written to a closed stdin.
+func (h *host) markStopping() {
+	if !h.stopping {
+		h.stopping = true
+		if h.stopCh != nil {
+			close(h.stopCh)
+		}
+	}
+}
+
 func (h *host) stopIfIdle() bool {
 	h.mu.Lock()
 	idle := len(h.slots) == 0
 	if idle {
-		h.stopping = true
+		h.markStopping()
 	}
 	h.mu.Unlock()
 	if idle {
@@ -1111,7 +1145,8 @@ func Running() bool {
 	return current != nil && current.alive()
 }
 
-// Warm starts the host if none is up and Bun is here. A plugin's page in
+// Warm starts the host if none is up and Bun is here, or was until a
+// magpie update outgrew it (bunOutgrown). A plugin's page in
 // the window whose plugin has a part for the host too (a local service
 // its page goes to, as Magiczerowxy/magpie-chat's does) is served by the
 // host, which is otherwise started only by a call: at launch, while the
@@ -1121,8 +1156,17 @@ func Running() bool {
 // too, so one started before the gateway moved (hostAddr) is started
 // again with the address the page's service needs.
 func Warm(ctx context.Context) error {
-	if !Running() && !HasBun() {
-		return nil
+	if !Running() {
+		if bunOutgrown() {
+			// all of the download, as long as ctx lets it, not the
+			// bunReadyWait a call gives it: nothing asks again once a
+			// page is open, and its service would stay down
+			if _, err := Bun(ctx); err != nil {
+				return err
+			}
+		} else if !HasBun() {
+			return nil
+		}
 	}
 	_, err := get(ctx)
 	return err
@@ -1160,7 +1204,7 @@ var (
 
 func (h *host) stop() {
 	h.mu.Lock()
-	h.stopping = true
+	h.markStopping()
 	h.mu.Unlock()
 	h.in.Close()
 	start := time.Now()
@@ -1365,27 +1409,34 @@ func start(ctx context.Context) (*host, error) {
 		return nil, err
 	}
 	h, crashed, err := startOn(ctx, bun)
+	var died *loadDeath
+	loading := errors.As(err, &died)
 	if crashed {
 		err = whyDied(ctx, bun, err)
 	}
-	if err == nil || !crashed || os.Getenv("MAGPIE_BUN") != "" {
+	if err == nil || !crashed {
 		// a Bun that can't be started at all isn't fallen back from: the
 		// one before is the same build for this system, and setting this
 		// one aside would mark a good version bad (#1877)
 		return h, cantStart(bun, err)
 	}
-	// the Bun magpie last took died starting the host: the one before it,
-	// and the new one set aside when that one starts it
-	prev, ok := fallBack()
-	if !ok {
-		return nil, err
+	if os.Getenv("MAGPIE_BUN") == "" {
+		// the Bun magpie last took died starting the host: the one before
+		// it, and the new one set aside when that one starts it
+		if prev, ok := fallBack(); ok {
+			if h, _, perr := startOn(ctx, prev); perr == nil {
+				setAside(filepath.Base(filepath.Dir(bun)), fmt.Sprintf("the plugin host died on it: %s", err))
+				return h, nil
+			}
+		}
 	}
-	h, _, perr := startOn(ctx, prev)
-	if perr != nil {
-		return nil, err
+	if loading {
+		// it ran, and died once its plugins loaded: one of them ended it
+		if h, werr := startWithout(ctx, bun); werr == nil {
+			return h, nil
+		}
 	}
-	setAside(filepath.Base(filepath.Dir(bun)), fmt.Sprintf("the plugin host died on it: %s", err))
-	return h, nil
+	return nil, cantStart(bun, err)
 }
 
 var (
@@ -1410,9 +1461,18 @@ func cancelCatalogSyncs() {
 	catalogSyncing.Wait()
 }
 
-// startOn starts the host on the bun given; crashed is whether it died
-// before it started.
+// startOn starts the host on the bun given, its plugins loaded side by
+// side; crashed is whether it died before it started.
 func startOn(ctx context.Context, bun string) (*host, bool, error) {
+	return startWith(ctx, bun, nil)
+}
+
+// startWith is startOn, for a search the plugins loaded one at a time.
+func startWith(ctx context.Context, bun string, search *crashSearch) (*host, bool, error) {
+	oneByOne := search != nil
+	if !oneByOne {
+		search = &crashSearch{}
+	}
 	js, err := hostFile()
 	if err != nil {
 		return nil, false, err
@@ -1493,6 +1553,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		cmd: cmd, in: in,
 		calls:      map[int64]*call{},
 		dead:       make(chan struct{}),
+		stopCh:     make(chan struct{}),
 		slots:      make(chan struct{}, callLimit()),
 		streams:    make(chan struct{}, streamLimit()),
 		out:        make(chan writeReq, callLimit()),
@@ -1536,6 +1597,8 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	}
 	var items []item
 	var held []Loaded
+	keepLeftOut()
+	moved := MovedServices(l)
 	for _, e := range l.Plugins {
 		// a plugin that is only gateway middleware or an agent runs in
 		// magpie (internal/middleware, internal/agentplug), not here
@@ -1550,7 +1613,12 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 			held = append(held, Loaded{Spec: e.Spec, Error: why})
 			continue
 		}
-		items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options), Gateway(Target(e.Spec)), IsPath(e.Spec)})
+		// one the host died loading, as it was then (startWithout)
+		if why := cmp.Or(search.out[e.Spec], leftOutFor(e.Spec, bun)); why != "" {
+			held = append(held, Loaded{Spec: e.Spec, Error: why, Crashed: true})
+			continue
+		}
+		items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options, moved[e.Spec]), Gateway(Target(e.Spec)), IsPath(e.Spec)})
 	}
 	var res struct {
 		Plugins []Loaded `json:"plugins"`
@@ -1571,7 +1639,9 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		"prefer":        l.Prefer,
 		"options":       opts,
 		"plugins":       items,
-		"loadMillis":    pluginLoadWait.Milliseconds(),
+		"oneByOne":      oneByOne,
+		"ahead":         search.ahead,
+		"loadMillis":    loadWait().Milliseconds(),
 		"listMillis":    pluginListWait.Milliseconds(),
 		"lineMax":       h.lineLimit(),
 		"heavy": map[string]any{
@@ -1582,6 +1652,9 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	}, &res)
 	if err != nil {
 		crashed := !h.alive()
+		if crashed {
+			err = h.whileLoading(err)
+		}
 		h.stop()
 		return nil, crashed, fmt.Errorf("starting plugins: %w", err)
 	}
@@ -1614,11 +1687,13 @@ var noPageServices atomic.Bool
 // hostOptions are the options the host hands the plugin at target. In a
 // magpie that runs no page services, a service the plugin's option
 // moves is moved to a free port of its own, so the plugin's other parts
-// load at once beside the app's host holding the real one. One no
-// option moves is handed the plugin's options as they are.
-func hostOptions(target string, options map[string]any) map[string]any {
+// load at once beside the app's host holding the real one. In one that
+// does, a service another plugin's shares a port with runs where moved
+// puts it (MovedServices), as its page is told. One no option moves is
+// handed the plugin's options as they are.
+func hostOptions(target string, options map[string]any, moved *MovedService) map[string]any {
 	if !noPageServices.Load() {
-		return options
+		return moved.Apply(options)
 	}
 	w, _ := Window(target)
 	if w == nil || w.Page == nil || w.Page.Service == nil || w.Page.Service.Option == "" {
@@ -1648,11 +1723,26 @@ func freePort() (int, error) {
 // pluginListWait one provider's model list in a listing: a plugin stuck on
 // its vendor (a sign-in refused and tried again) is given up on by itself,
 // within init's and refreshDeadline's own bounds, rather than holding up
-// every plugin loaded or listed with it. Tests shorten them.
+// every plugin loaded or listed with it. Tests shorten them; a load's is
+// loadWait's own unless one does.
 var (
-	pluginLoadWait = 20 * time.Second
+	pluginLoadWait time.Duration
 	pluginListWait = 20 * time.Second
 )
+
+// loadWait is how long one plugin's load is given: 20 seconds, and a minute
+// in a test binary. On a machine busy with other suites the repo's fake
+// plugin took over 20s to load, and the test found no plugin to sign in to
+// (TestAgyTUIGeminiPoolOutKeepsClaudeOnTheAccount).
+func loadWait() time.Duration {
+	switch {
+	case pluginLoadWait > 0:
+		return pluginLoadWait
+	case os.Getenv(testSandbox) != "":
+		return time.Minute
+	}
+	return 20 * time.Second
+}
 
 // heavyMB is how much memory a host may hold before it is replaced:
 // past it, and still past it after a full collection, the host says so
@@ -1710,27 +1800,65 @@ func (h *host) recycle() {
 
 var recycles atomic.Int64
 
-// drainStderr logs the child's stderr a line at a time. A line over 4 MiB
-// stops the scanner; the rest is read and dropped, so the child is never left
-// blocked on a pipe nobody reads, and the log says from where.
+// logLineCap is how much of one line of a plugin's magpie logs. A line used
+// to be logged whole up to 4 MiB, most of app.log's 5 (applog.Limit), so two
+// of them left nothing else in it.
+const logLineCap = 16 << 10
+
+// drainStderr logs the child's stderr a line at a time, each up to
+// logLineCap, and reads it to its end, so the child is never left blocked on
+// a pipe nobody reads.
 func drainStderr(r io.Reader) {
 	drainStderrTo(r, nil)
 }
 
 func drainStderrTo(r io.Reader, onLine func(string)) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		log.Printf("plugin: %s", line)
-		if onLine != nil {
-			onLine(line)
+	br := bufio.NewReaderSize(r, logLineCap)
+	for {
+		part, err := br.ReadSlice('\n')
+		got := len(part)
+		// the next read writes over part
+		line := string(bytes.TrimSuffix(bytes.TrimSuffix(part, []byte("\n")), []byte("\r")))
+		size := len(line)
+		for errors.Is(err, bufio.ErrBufferFull) {
+			part, err = br.ReadSlice('\n')
+			got += len(part)
+			size += len(bytes.TrimSuffix(part, []byte("\n")))
+		}
+		if got > 0 {
+			line = cutTo(line, logLineCap, size)
+			log.Printf("plugin: %s", line)
+			if onLine != nil {
+				onLine(line)
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
-	if errors.Is(sc.Err(), bufio.ErrTooLong) {
-		log.Printf("plugin: a stderr line over 4 MiB; the plugin's stderr is dropped from here on")
+}
+
+// cutLog is s, a plugin's message for the log, up to logLineCap.
+func cutLog(s string) string { return cutTo(s, logLineCap, len(s)) }
+
+// cutTo is s, the start of a text of size bytes, up to max bytes and whole
+// characters, saying how much of the text is left out.
+func cutTo(s string, max, size int) string {
+	if len(s) > max {
+		s = s[:max]
 	}
-	io.Copy(io.Discard, r)
+	if size <= len(s) {
+		return s
+	}
+	for n := 1; n < utf8.UTFMax && n <= len(s); n++ {
+		if c := s[len(s)-n]; utf8.RuneStart(c) {
+			if !utf8.FullRuneInString(s[len(s)-n:]) {
+				s = s[:len(s)-n]
+			}
+			break
+		}
+	}
+	return fmt.Sprintf("%s… (%d more bytes)", s, size-len(s))
 }
 
 // readBuf is the size of the reader on the host's stdout. host.js sends a
@@ -1946,6 +2074,10 @@ func (h *host) hostEvent(m message) {
 		lastgood.Noted(AuthPath(), m.Said)
 	case "renewing":
 		h.renewing.Store(int32(m.Count))
+	case "loading":
+		h.mu.Lock()
+		h.loading = append(h.loading, m.Spec)
+		h.mu.Unlock()
 	case "signIn":
 		onSignInMu.Lock()
 		f := onSignIn
@@ -1970,9 +2102,9 @@ func (h *host) hostEvent(m message) {
 	case "cliProgress":
 		toldCLIProgress(m.Provider, m.Done, m.Total)
 	case "toast":
-		log.Printf("plugin: %s %s", m.Title, m.Message)
+		log.Printf("plugin: %s", cutLog(m.Title+" "+m.Message))
 	case "log":
-		log.Printf("plugin [%s]: %s", m.Level, m.Message)
+		log.Printf("plugin [%s]: %s", cutTo(m.Level, 32, len(m.Level)), cutLog(m.Message))
 	case "heavy":
 		log.Printf("plugin: the host holds %d MiB after a collection; a new one takes the next calls", m.Count)
 		go h.recycle()
@@ -2393,30 +2525,95 @@ func (h *host) begin(stream bool) (int64, *call, error) {
 	return h.admit(stream)
 }
 
-// beginStream is begin for a fetch: while the budget's windows are all held
-// it waits for one to come free, for streamWait at most and only while ctx
-// lives, rather than failing a request that would have run a moment later.
-// The wait is outside h.mu, which the call that frees a window takes.
+// beginStream is begin for a fetch: while the budget's stream windows or total
+// call slots are all held it waits for them to come free, for streamWait at
+// most and only while ctx lives, rather than failing a request that would have
+// run a moment later (#3890, #10946). The wait is outside h.mu.
 func (h *host) beginStream(ctx context.Context) (int64, *call, error) {
-	select {
-	case h.streams <- struct{}{}:
-	default:
-		t := time.NewTimer(streamWait)
-		defer t.Stop()
-		select {
-		case h.streams <- struct{}{}:
-		case <-ctx.Done():
-			return 0, nil, context.Cause(ctx)
-		case <-h.dead:
-			return 0, nil, h.gone()
-		case <-t.C:
-			return 0, nil, errTooManyCalls
-		}
-	}
-	return h.admit(true)
+	return h.beginWait(ctx, true)
 }
 
-// admit registers a call whose stream window, if it is a stream, is taken.
+// beginWait waits up to streamWait for a stream window (when stream is true)
+// and a call slot, honoring ctx cancellation, host death, and host stopping,
+// then registers the call under h.mu.
+func (h *host) beginWait(ctx context.Context, stream bool) (int64, *call, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, nil, context.Cause(ctx)
+	}
+	var (
+		t        *time.Timer
+		deadline <-chan time.Time
+	)
+	waitFor := func(ch chan struct{}) error {
+		select {
+		case ch <- struct{}{}:
+			return nil
+		default:
+		}
+		if t == nil {
+			t = time.NewTimer(streamWait)
+			deadline = t.C
+		}
+		select {
+		case ch <- struct{}{}:
+			return nil
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-h.dead:
+			return h.gone()
+		case <-h.stopCh:
+			return errHostStopping
+		case <-deadline:
+			return ErrTooManyCalls
+		}
+	}
+	defer func() {
+		if t != nil {
+			t.Stop()
+		}
+	}()
+	if stream {
+		if err := waitFor(h.streams); err != nil {
+			return 0, nil, err
+		}
+	}
+	if err := waitFor(h.slots); err != nil {
+		if stream {
+			<-h.streams
+		}
+		return 0, nil, err
+	}
+	return h.register(stream)
+}
+
+// register records a call whose call slot (and stream window, if stream) is
+// already held.
+func (h *host) register(stream bool) (int64, *call, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopping || !h.alive() {
+		<-h.slots
+		if stream {
+			<-h.streams
+		}
+		if h.stopping {
+			return 0, nil, errHostStopping
+		}
+		return 0, nil, h.gone()
+	}
+	c := &call{done: make(chan message, 1), stream: stream, wake: make(chan struct{}, 1), state: callSending}
+	if stream {
+		c.window = streamWindow
+	}
+	h.next++
+	id := h.next
+	c.h, c.id = h, id
+	h.calls[id] = c
+	return id, c, nil
+}
+
+// admit registers a call whose stream window, if it is a stream, is taken,
+// failing immediately with ErrTooManyCalls when all call slots are occupied.
 func (h *host) admit(stream bool) (int64, *call, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2439,7 +2636,7 @@ func (h *host) admit(stream bool) (int64, *call, error) {
 		if stream {
 			<-h.streams
 		}
-		return 0, nil, errTooManyCalls
+		return 0, nil, ErrTooManyCalls
 	}
 	h.next++
 	id := h.next
@@ -2459,7 +2656,7 @@ func (h *host) releaseSlot(c *call) {
 
 // call asks the host method with params and reads its answer into out.
 func (h *host) call(ctx context.Context, method string, params, out any) error {
-	id, c, err := h.begin(false)
+	id, c, err := h.beginWait(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -2768,7 +2965,7 @@ func hostEnv(env []string) []string {
 			out = append(out, "MAGPIE_"+k+"="+v)
 		case "MAGPIE_ADDR":
 			// an empty one is Settings' (hostAddr)
-		case "MAGPIE_EXE", "MAGPIE_LOCAL_KEY":
+		case "MAGPIE_EXE", "MAGPIE_HELPER_EXE", "MAGPIE_LOCAL_KEY":
 			// this magpie's own, below
 		default:
 			out = append(out, e)
@@ -2793,8 +2990,17 @@ func hostEnv(env []string) []string {
 	if exe, err := os.Executable(); err == nil {
 		out = append(out, "MAGPIE_EXE="+exe)
 	}
+	// and the program a release runs those helpers as (internal/helperexe),
+	// to start them as directly: the two helpers alone start in half the
+	// time and take ~2.5 MB less each than the whole magpie would
+	if p := helperExe(); p != "" {
+		out = append(out, "MAGPIE_HELPER_EXE="+p)
+	}
 	return out
 }
+
+// helperExe is helperexe.Path; a var for tests.
+var helperExe = helperexe.Path
 
 // Fetch sends r through the provider's plugin — its loader's fetch, or
 // Bun's own when it gives none — and streams back the reply.
