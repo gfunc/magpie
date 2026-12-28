@@ -183,7 +183,7 @@ func PriceKey(pid, model string) (string, bool) {
 		return AnyPriceKey(model), false
 	}
 	key := pid + "/" + model
-	if _, under := settings.Shared().ModelPrices[key]; under {
+	if _, under := settings.Ref().ModelPrices[key]; under {
 		_, there := byIDOrWas(pid)
 		return key, there
 	}
@@ -238,8 +238,8 @@ var Levels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"
 // SetModelEfforts keeps only these of a provider's model's reasoning
 // levels in the lists magpie hands out; none, or all it has, offers them
 // all again. They must be levels the model has — or, for a model whose
-// levels aren't known, any of Levels, which it is given; none takes them
-// away.
+// levels aren't known, any of Levels, which it is given, and Persistent
+// where p can say it (HandLevels); none takes them away.
 func SetModelEfforts(ref string, efforts []string) error {
 	_, err := ChangeModelEfforts(ref, efforts)
 	return err
@@ -303,8 +303,8 @@ func keptEfforts(p *Provider, model string, efforts []string) ([]string, error) 
 		if e == "" {
 			continue
 		}
-		if len(all) == 0 && !slices.Contains(Levels, e) {
-			return nil, fmt.Errorf("%q is not a reasoning level (they are %s)", e, strings.Join(Levels, ", "))
+		if len(all) == 0 && !slices.Contains(p.HandLevels(model), e) {
+			return nil, p.notHandLevel(model, e)
 		}
 		if len(all) > 0 && !slices.Contains(all, e) {
 			return nil, fmt.Errorf("%s/%s has no reasoning level %q (it has %s)", p.ID, model, e, strings.Join(all, ", "))
@@ -369,9 +369,9 @@ func Reasonless(pid, model string) bool {
 
 // ModelEfforts are the reasoning levels the user kept of the provider's
 // models, by model id.
-func (p Provider) ModelEfforts() map[string][]string {
+func (p *Provider) ModelEfforts() map[string][]string {
 	out := map[string][]string{}
-	for k, es := range settings.Shared().ModelEfforts {
+	for k, es := range settings.Ref().ModelEfforts {
 		if m, ok := strings.CutPrefix(k, p.ID+"/"); ok && len(es) > 0 {
 			out[m] = slices.Clone(es) // the shared settings' own
 		}
@@ -388,7 +388,7 @@ func effortsKept(all, kept []string) []string {
 		return all
 	}
 	if len(all) == 0 {
-		return slices.DeleteFunc(slices.Clone(Levels), func(e string) bool { return !slices.Contains(kept, e) })
+		return slices.DeleteFunc(slices.Clone(anyLevels), func(e string) bool { return !slices.Contains(kept, e) })
 	}
 	out := slices.DeleteFunc(slices.Clone(all), func(e string) bool { return !slices.Contains(kept, e) })
 	if len(out) == 0 {
@@ -510,7 +510,7 @@ func setModelAPI(ref, api string) (bool, error) {
 // most have no API set: that is looked up first, and the protocols p
 // speaks are counted, not listed (a list made for each model was 12 MB of
 // what forty polls allocated with real accounts).
-func (p Provider) ModelAPI(model string) (Protocol, bool) {
+func (p *Provider) ModelAPI(model string) (Protocol, bool) {
 	proto, ok := p.apiSet(model)
 	if !ok {
 		return "", false
@@ -540,26 +540,26 @@ const DecideAPI Protocol = "decide"
 // provider with a System One URL alone asks every model there already; a
 // signed-in account, a plugin and a remote magpie say which of theirs
 // decide themselves.
-func (p Provider) TakesDecideAPI() bool {
+func (p *Provider) TakesDecideAPI() bool {
 	return p.Decides() && !p.DecideOnly() && p.DecideAPIKind()
 }
 
 // DecideAPIKind reports whether p is a provider whose models could be set
 // to be asked on System One once it has a URL for it there.
-func (p Provider) DecideAPIKind() bool {
+func (p *Provider) DecideAPIKind() bool {
 	return p.Account == nil && !p.IsRemoteMagpie() && !p.IsVertex()
 }
 
 // decideSet reports whether the user set p's model to be asked on System
 // One, and p takes it.
-func (p Provider) decideSet(model string) bool {
+func (p *Provider) decideSet(model string) bool {
 	proto, ok := p.apiSet(model)
 	return ok && proto == DecideAPI && p.TakesDecideAPI()
 }
 
 // decideSetModels are p's models the user set to be asked on System One,
 // in id order.
-func (p Provider) decideSetModels() []catalog.Model {
+func (p *Provider) decideSetModels() []catalog.Model {
 	if !p.TakesDecideAPI() {
 		return nil
 	}
@@ -587,7 +587,7 @@ func (p Provider) WithModelAPIs(apis map[string]Protocol) Provider {
 
 // apiSet is the API the user set model to be asked on, false with
 // none.
-func (p Provider) apiSet(model string) (Protocol, bool) {
+func (p *Provider) apiSet(model string) (Protocol, bool) {
 	if proto, ok := p.modelAPIs[model]; ok {
 		return proto, proto != ""
 	}
@@ -602,7 +602,7 @@ func (p Provider) apiSet(model string) (Protocol, bool) {
 
 // modelAPIAmong is ModelAPI with the number of protocols p speaks (up to
 // two) and the one set found already.
-func (p Provider) modelAPIAmong(speaks int, proto Protocol) (Protocol, bool) {
+func (p *Provider) modelAPIAmong(speaks int, proto Protocol) (Protocol, bool) {
 	// Vertex AI's model id says its one API (ListedAPIs)
 	if speaks < 2 || p.IsVertex() {
 		return "", false
@@ -693,7 +693,25 @@ func SetModelPrefs(pid string, prefs map[string]ModelPref) error {
 	err := func() error {
 		for _, model := range slices.Sorted(maps.Keys(prefs)) {
 			m, ref := prefs[model], pid+"/"+model
-			// the levels it takes first: those it keeps are of them
+			// the API it is asked on first, which says whether it can be
+			// given Persistent (CanSayPersistent)
+			if m.API != nil {
+				if err := set(setModelAPI(ref, *m.API)); err != nil {
+					return err
+				}
+			}
+			// a tick of Persistent beside an API with no word for it goes
+			// without saying, as a level kept from before does: the page
+			// greys it once that API is picked
+			for _, l := range []**[]string{&m.Override, &m.Efforts} {
+				if *l == nil || !slices.Contains(**l, PersistentEffort) {
+					continue
+				}
+				if p, id, err := splitRef(ref); err == nil {
+					*l = new(p.Sayable(id, **l))
+				}
+			}
+			// then the levels it takes: those it keeps are of them
 			if m.Override != nil {
 				if err := set(setModelEffortOverride(ref, *m.Override)); err != nil {
 					return err
@@ -725,11 +743,6 @@ func SetModelPrefs(pid string, prefs map[string]ModelPref) error {
 					images = nil
 				}
 				if err := set(setModelImage(ref, images)); err != nil {
-					return err
-				}
-			}
-			if m.API != nil {
-				if err := set(setModelAPI(ref, *m.API)); err != nil {
 					return err
 				}
 			}
@@ -950,7 +963,7 @@ func ImageOverride(pid, model string) (bool, bool) {
 
 // ImageOverrideIn is ImageOverride from settings s already read: a list of
 // many models reads them once, not for each (lml on Discord, Windows).
-func ImageOverrideIn(s settings.Settings, pid, model string) (bool, bool) {
+func ImageOverrideIn(s *settings.Settings, pid, model string) (bool, bool) {
 	v, ok := s.ModelImages[pid+"/"+model]
 	return v, ok
 }
@@ -1318,7 +1331,7 @@ func idLabels(es []Entry) []string {
 // show. A name the user gave the model is kept, as it is there. A routing
 // group keeps its name: the user gave it on the Routing page, and its id
 // (group/<slug>) is made from it. s is the settings, read once for a list.
-func ShownName(s settings.Settings, ref, name string) string {
+func ShownName(s *settings.Settings, ref, name string) string {
 	pid, model, ok := strings.Cut(ref, "/")
 	if !s.IDNames || !ok || IsGroupRef(ref) {
 		return name
@@ -1331,7 +1344,7 @@ func ShownName(s settings.Settings, ref, name string) string {
 
 // Shown is ShownName for the entry: its Name, or under Model IDs as names
 // its ID, unless the user named it or it is a routing group.
-func (e Entry) Shown(s settings.Settings) string {
+func (e Entry) Shown(s *settings.Settings) string {
 	if !s.IDNames || e.Default != "" || e.Group != "" {
 		return cmp.Or(e.Listed, e.Name)
 	}
@@ -1398,15 +1411,15 @@ const (
 
 // SuffixMode is how the agents' lists name models: SuffixOn, SuffixOwn,
 // SuffixOff, SuffixID or SuffixFirst.
-func SuffixMode() string { return suffixModeOf(settings.Load(), "") }
+func SuffixMode() string { return suffixModeOf(settings.Ref(), "") }
 
 // SuffixModeFor is how the lists of the agent of that id name models: its
 // own mode (AgentSuffix), else SuffixMode.
-func SuffixModeFor(agent string) string { return suffixModeOf(settings.Load(), agent) }
+func SuffixModeFor(agent string) string { return suffixModeOf(settings.Ref(), agent) }
 
 // AgentSuffix is the agent's own mode, "" when it follows every agent's.
 func AgentSuffix(agent string) string {
-	return settings.Shared().AgentSuffix[suffixKey(agent)]
+	return settings.Ref().AgentSuffix[suffixKey(agent)]
 }
 
 // suffixKey is the id an agent's own mode is kept by: a WSL copy and a
@@ -1418,7 +1431,7 @@ func suffixKey(agent string) string {
 	return id
 }
 
-func suffixModeOf(s settings.Settings, agent string) string {
+func suffixModeOf(s *settings.Settings, agent string) string {
 	if agent != "" {
 		switch m := s.AgentSuffix[suffixKey(agent)]; m {
 		case SuffixOn, SuffixOwn, SuffixOff, SuffixID, SuffixFirst:
@@ -1606,9 +1619,9 @@ func SetPlainNames(on bool) error {
 }
 
 // ModelNames are the names the user gave the provider's models, by model id.
-func (p Provider) ModelNames() map[string]string {
+func (p *Provider) ModelNames() map[string]string {
 	out := map[string]string{}
-	for k, n := range settings.Shared().ModelNames {
+	for k, n := range settings.Ref().ModelNames {
 		if m, ok := strings.CutPrefix(k, p.ID+"/"); ok && n != "" {
 			out[m] = n
 		}
@@ -1622,7 +1635,7 @@ func EffortsOf(m catalog.Model) []string { return effortsOf(m) }
 
 // serves reports whether model is one of the provider's, listed or exposed:
 // a name given to a model it doesn't have would never be shown.
-func (p Provider) serves(model string) bool {
+func (p *Provider) serves(model string) bool {
 	avail := p.Available() // read once: Exposed would read it again
 	if _, ok := modelOf(avail, model); ok {
 		return true
@@ -1964,7 +1977,7 @@ func DropUpstreamName(key string) (bool, error) {
 // already (splitModelRef), so nothing depends on it yet.
 func HasUpstreamName(key string) bool {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "magpie/")
-	_, ok := settings.Shared().ModelWires[key]
+	_, ok := settings.Ref().ModelWires[key]
 	return ok
 }
 
@@ -2000,7 +2013,7 @@ func wireKey(wires map[string]string, pid, model string) string {
 // id, with the one given for all of them under "*" — each as it will be sent,
 // trimmed, "*" and all, which is what a list of them shows. A name that is
 // only whitespace is none, and is not listed.
-func (p Provider) UpstreamNames() map[string]string {
+func (p *Provider) UpstreamNames() map[string]string {
 	out := map[string]string{}
 	for k, n := range settings.Load().ModelWires {
 		if m, ok := strings.CutPrefix(k, p.ID+"/"); ok {
@@ -2025,7 +2038,7 @@ func (p Provider) UpstreamNames() map[string]string {
 //
 // Codex is deliberately not among them: it is served by the ChatGPT backend
 // (codex_backend.go), which has no provider id to key a name by.
-func (p Provider) asksOwnBackend() bool {
+func (p *Provider) asksOwnBackend() bool {
 	if p.Account == nil {
 		return false
 	}

@@ -417,7 +417,8 @@ func (h *roomHub) Peers(artID, roomName string) []map[string]any {
 // It ends when the page goes, the artifact does (4001), or the gateway
 // stops serving.
 func (s *Server) artifactLive(w http.ResponseWriter, r *http.Request) {
-	a, n, ok := artifactAPIOpen(w, r, r.URL.Query().Get("t"), "room")
+	token := r.URL.Query().Get("t")
+	a, n, ok := artifactAPIOpen(w, r, token, "room")
 	if !ok {
 		return
 	}
@@ -450,6 +451,7 @@ func (s *Server) artifactLive(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer c.drop()
+		defer contained("what a page's room is told")
 		for {
 			kind, b, err := ws.Read(ctx)
 			if err != nil {
@@ -472,7 +474,7 @@ func (s *Server) artifactLive(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-poll.C:
-			if _, err := artifact.Get(a.ID); errors.Is(err, artifact.ErrNotFound) {
+			if _, err := artifact.Get(a.ID); errors.Is(err, artifact.ErrNotFound) || !artifact.PageTokenOK(a.ID, token) {
 				ws.Close(4001, "the artifact is gone")
 				return
 			}

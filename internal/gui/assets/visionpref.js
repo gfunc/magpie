@@ -27,7 +27,7 @@ window.renderImages = function renderImages(s, keep) {
   else if (v) b.append(icon(icOf(v) || "generic"), el("span", "", named(v)));
   else {
     if (s.visionAuto) b.append(icon(icOf(s.visionAuto) || "generic"));
-    b.append(el("span", "", s.visionAuto ? t("Automatic") + " · " + named(s.visionAuto) : t("Automatic") + " · " + t("no model that sees")));
+    b.append(el("span", "", tLead("Automatic", s.visionAuto ? named(s.visionAuto) : t("no model that sees"))));
   }
   if (gone) who.append(el("div", "sub err vision-missing", s.visionAuto
     ? t("{model}, picked here, isn't set up any more: its provider was removed or turned off, or no longer has it. {auto}, the automatic choice, describes images in its place. Pick another model here.", { model: v, auto: named(s.visionAuto) })
@@ -96,7 +96,7 @@ function renderImageGen(s, keep, box) {
   else if (v) b.append(icon(icOf(shown) || "generic"), el("span", "", named(shown)));
   else {
     if (s.imageGenAuto) b.append(icon(icOf(s.imageGenAuto) || "generic"));
-    b.append(el("span", "", s.imageGenAuto ? t("Automatic") + " · " + named(s.imageGenAuto) : t("Automatic") + " · " + t("no model that draws")));
+    b.append(el("span", "", tLead("Automatic", s.imageGenAuto ? named(s.imageGenAuto) : t("no model that draws"))));
   }
   // a routing group (no provider of its own) goes with the others, as in
   // an agent's picker, not in a group of its own with its own rail button
@@ -128,14 +128,17 @@ function renderImageGen(s, keep, box) {
 // being the row's setting and auto the model Automatic takes today: the day
 // it ends; once it has come, for a model the user picked, that another is to
 // be picked, or a provider added when auto has none; for Automatic, only
-// said when nothing takes over, that another provider is needed.
+// said when nothing takes over, that another provider is needed. ends.other:
+// auto has none, and there is another to pick (gateway.Ending).
 function endsLine(ends, picked, auto) {
   if (!ends) return [];
   const at = { model: ends.model, date: ends.day };
   return [el("div", "sub wraps model-ends" + (ends.past && picked ? " err" : ""),
-    !ends.model ? t("OpenAI ended its text-to-speech models on 2027-01-06. Add another provider that has one, such as Gemini.")
-    : !picked ? t("OpenAI ends {model} on {date}. Add another provider before then, such as Gemini.", at)
-    : ends.past && !auto ? t("OpenAI ended {model} on {date}. Add another provider, such as Gemini.", at)
+    !ends.model ? ends.other ? t("OpenAI ended its text-to-speech models on 2027-01-06. Pick another model here.")
+      : t("OpenAI ended its text-to-speech models on 2027-01-06. Add another provider that has one, such as Gemini or DeepSeek.")
+    : !picked ? ends.other ? t("OpenAI ends {model} on {date}. Pick another model here before then.", at)
+      : t("OpenAI ends {model} on {date}. Add another provider before then, such as Gemini or DeepSeek.", at)
+    : ends.past && !auto && !ends.other ? t("OpenAI ended {model} on {date}. Add another provider, such as Gemini or DeepSeek.", at)
     : ends.past ? t("OpenAI ended {model} on {date}. Pick another model here.", at)
     : t("OpenAI ends {model} on {date}.", at))];
 }
@@ -170,7 +173,7 @@ function renderSpeech(s, keep) {
     else if (v) b.append(icon(icOf(v) || "generic"), el("span", "", named(v)));
     else {
       if (auto) b.append(icon(icOf(auto) || "generic"));
-      b.append(el("span", "", t("Automatic") + " · " + (auto ? named(auto) : none)));
+      b.append(el("span", "", tLead("Automatic", auto ? named(auto) : none)));
     }
     b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key, label: "model", value: v, options: [
       { value: "", label: t("Automatic"), note: auto ? named(auto) : none, reset: true },

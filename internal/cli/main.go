@@ -5,8 +5,8 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"github.com/yetone/magpie/internal/coderun"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 	"log"
 	"os"
 	"runtime"
@@ -30,6 +30,7 @@ import (
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/fasttools"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/groupshare"
 	"github.com/yetone/magpie/internal/imagemcp"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/netproxy"
@@ -161,7 +162,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie accounts switch-only claude [on|off]  only switch Claude Code's own sign-in to an account with room; magpie serves no requests on the Claude accounts
   magpie accounts switch-only agy-cli [on|off] picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on them
   magpie accounts auto-switch agy-cli [on|off] with switch-only on, sign agy in to the next account with room when the one it is on runs low (off by default)
-  magpie accounts auto-switch <codex|claude> [on|off]  with switch-only on, sign the agent in to the next account with room when the one it is on runs low (on till turned off)
+  magpie accounts auto-switch <codex|claude> [on|off|soonest|in-order]  with switch-only on, sign the agent in to the next account with room when the one it is on runs low (on till turned off); soonest: to the one whose weekly allowance resets soonest
   magpie accounts apart claude [on|off]        keep every Claude account in magpie's own folders; Claude Code's sign-in here is never read or switched
   magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]   the accounts the WorkBuddy app has been signed in to; switch signs the app in to one again, with no request through magpie
   magpie claude-code [install [--yes]|remove]   the Claude Code a Claude subscription runs; install downloads Anthropic's own build, checked against its manifest, for a server or container without one
@@ -215,6 +216,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie gateway-key admin <id> [off|local|any]   let the key manage providers, accounts and gateway keys through /v1/magpie/admin/ (local: from this computer only)
   magpie gateway-key library <id> [off|local|any]   let the key write the Library's instructions and skills through /v1/magpie/admin/library/, and nothing else there
   magpie gateway-key memory <id> [on|off]   let the key's agents on other computers read and save Magpie Memory, and be given the Library's skills whatever models, accounts or budget it is held to
+  magpie gateway-key usage <id> [on|off]   let the magpie on another computer that has the key show this computer's usage and routing: every request's time, model, tokens and cost, no text and no account names
   magpie gateway-key move <id> <place>   put a key at a place in the list (from 1), the order list and the app show them in
   magpie gateway-key issue --ttl 1h [--name n] [--models a,b] [--accounts a,b] [--tokens N] [--cost USD] [--read-only] [--from <id>] [--json]
                                          a short-lived key (1m to 30 days) that stops working by itself; --from holds it to a key that issues keys; prints the key
@@ -381,7 +383,7 @@ func Main(v string) {
 // models outlived the command that started it, its Chrome profiles held
 // (#7146).
 func exit(code int) {
-	plugin.EndHosts()
+	endHosts()
 	provider.FlushQuotaHistory()                    // readings a command noted, not yet written
 	provider.FlushServed()                          // and the answers a gateway it ran noted
 	provider.FlushClientShapes()                    // and the headers its agents' requests went with
@@ -437,6 +439,8 @@ var startUp = func() {
 	}
 	// the folder is there now: no other account may open it
 	appdir.KeepPrivate()
+	// nor put another program in this one's place
+	update.KeepProgram()
 	if _, err := pluginrt.Refresh(); err != nil {
 		fmt.Fprintf(os.Stderr, "magpie: plugins.yml: %v\n", err)
 	}
@@ -684,7 +688,11 @@ func run(args []string) error {
 	// service, the copy an update left) waits for the port before it moves
 	// or starts anything, rather than doing it all to fail to bind (#4938)
 	if len(args) > 0 && args[0] == "serve" && plainServe(args[1:]) {
+		from := serveProgram()
 		awaitGatewayFree(gatewayFreeEvery)
+		if from.updatedWaiting() {
+			return nil
+		}
 	}
 	// a command that serves no pages starts a plugin host beside the
 	// app's, whose page services it leaves to the app (#5187)
@@ -714,6 +722,9 @@ func run(args []string) error {
 	// and its auto mode classifier, on a sonnet tier that follows a main
 	// model /model has moved, to the model it moved to
 	gateway.ClassifierStandIn = agent.ClassifierStandIn
+	// the tiers themselves follow once settings.json has settled, with
+	// magpie's window closed too (JackyFill on X)
+	gateway.ClaudeCalled = agent.ClaudeCalled
 	// and its Explore and Plan subagents, which inherit the lead's model
 	// past CLAUDE_CODE_SUBAGENT_MODEL, to the model set for its subagents
 	gateway.ClaudeSubagent = agent.ClaudeSubagent
@@ -756,7 +767,8 @@ func run(args []string) error {
 		provider.KeepTimedOffWoken(ctx, agent.SyncCatalogSoon)
 	})
 	// and Cursor Private Inference's variables, which the Mac's launchd
-	// forgets at a restart, for the gateway's address now
+	// forgets at a restart, for the gateway's address now, set only while
+	// the version installed uses them
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepCursorLocalEnv)
 	// and magpie's models in OpenMausBot's engine, which OpenMausBot
 	// writes back as it held them when an engine is changed in it
@@ -778,6 +790,9 @@ func run(args []string) error {
 	// and the library's skills from GitHub and git repositories, fetched
 	// again by themselves when that is switched on (0xYaCo on X)
 	gateway.WhileServing = append(gateway.WhileServing, library.KeepSkillsCurrent)
+	// and the newer versions of the routing groups the user keeps on
+	// several computers, each set to take them (NG_shiyu on X)
+	gateway.WhileServing = append(gateway.WhileServing, groupshare.KeepTaking)
 	// and the request archive, when it is on, goes to the bucket sync is to
 	gateway.ArchiveBucket = func() (gateway.Putter, bool) {
 		if b, ok := davsync.SyncBucket(); ok {

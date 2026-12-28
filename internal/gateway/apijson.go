@@ -84,7 +84,7 @@ func (s *Server) apiJSON(w http.ResponseWriter, r *http.Request) {
 	var price func(provider.Entry) (catalog.Price, bool)
 	if local(r) || sharedWith(r) {
 		find := provider.GroupFinder()
-		price = func(e provider.Entry) (catalog.Price, bool) { return provider.EntryPriceIn(st, find, e) }
+		price = func(e provider.Entry) (catalog.Price, bool) { return provider.EntryPriceIn(&st, find, e) }
 	} else {
 		price = func(provider.Entry) (catalog.Price, bool) { return catalog.Price{}, false }
 	}

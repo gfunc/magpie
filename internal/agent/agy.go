@@ -60,6 +60,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/fasttools"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -94,9 +95,9 @@ var agyPlain = []string{"remote-control", "--remote-control", "-remote-control"}
 // magpie's settings file, in PowerShell or a POSIX shell.
 func agyLaunchAt(gw, key, settings, model string, powershell bool) string {
 	if powershell {
-		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy --settings '` + strings.ReplaceAll(settings, "'", "''") + `' --model '` + strings.ReplaceAll(model, "'", "''") + `'`
+		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy --settings ` + proc.PowerShellQuote(settings) + ` --model ` + proc.PowerShellQuote(model)
 	}
-	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy --settings '" + strings.ReplaceAll(settings, "'", `'\''`) + "' --model '" + strings.ReplaceAll(model, "'", `'\''`) + "'"
+	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy --settings " + proc.ShellQuote(settings) + " --model " + proc.ShellQuote(model)
 }
 
 // agyShell gives the user's shells the function agy, or takes it out of
@@ -121,7 +122,7 @@ func agyFunction(kind, prog string) string {
 		q := "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(prog) + "'"
 		return "function agy\n    if test -x " + q + "\n        " + q + " agy run $argv\n    else\n        command agy $argv\n    end\nend"
 	case "powershell":
-		q := "'" + strings.ReplaceAll(prog, "'", "''") + "'"
+		q := proc.PowerShellQuote(prog)
 		return `function agy {
     $real = Get-Command agy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $real) { Write-Error 'agy is not installed'; return }
@@ -491,14 +492,14 @@ func agyIn(at place) *Agent {
 				return modelGone("agy", "Antigravity CLI", v, over, agyRef(v))
 			}
 			if p := provider(); p != "gemini" {
-				return "Antigravity CLI's modelProvider (" + agyOverride + ") is " + orDefault(p) + ", not gemini, so it asks Google directly"
+				return pastMagpie(noticeAsksGoogle, "Antigravity CLI", over, "modelProvider", p, "want", "gemini")
 			}
 			// a distro's function names the gateway's address: one WSL
 			// changed on a restart (NAT) no longer reaches it
 			if distro {
 				for _, p := range shellIn() {
 					if b, err := os.ReadFile(p); err == nil && !strings.Contains(string(b), "GOOGLE_GEMINI_BASE_URL='"+gw()+"'") {
-						return "Antigravity CLI's function agy in " + at.native(p) + " names magpie at an address it no longer has"
+						return noticeFunctionStale.say("agent", "Antigravity CLI", "name", "agy", "file", at.native(p))
 					}
 				}
 			}

@@ -242,12 +242,7 @@ func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.confirm = ""
-		return m, func() tea.Msg {
-			if err := provider.DeleteGroup(g.ID); err != nil {
-				return flashMsg{text: err.Error()}
-			}
-			return flashMsg{text: trf("removed %s", g.Name), ok: true}
-		}
+		return m, movedCmd(func() ([]agent.Move, error) { return agent.DeleteGroup(g.ID) }, trf("removed %s", g.Name))
 	}
 	return m, nil
 }
@@ -569,7 +564,7 @@ func (m model) updateGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openAsk(ask{crumbs: []string{tr("routing"), g.Name, tr("note")}, input: in, empty: true,
 			hint: tr("shown under its name; empty clears it"),
 			onEnter: func(v string) tea.Cmd {
-				return saveGroup(g.ID, func(g *provider.Group) error { g.Note = v; return nil }, trf("%s note %s", g.Name, dash(provider.CleanNote(v))))
+				return saveGroup(g.ID, func(g *provider.Group) (err error) { g.Note, err = provider.ReadNote(v); return err }, trf("%s note %s", g.Name, dash(provider.CleanNote(v))))
 			}})
 		m.back = modeGroup
 	case "x":
@@ -772,6 +767,7 @@ func (m model) viewGroup() string {
 	b.WriteString(pad + "  " + sFaint.Render(tr("models · the first that can take a request gets it")) + "\n")
 	hits := provider.PatternHits(g)
 	memFrom, memTo, ruleFrom, ruleTo := groupWindow(len(g.Members), len(g.Rules), m.gsel, m.groupRows(g, len(hits)))
+	unruled := g.Unruled()
 	for i := memFrom; i < memTo; i++ {
 		id := g.Members[i]
 		shown := provider.WithMemberEffort(id, g.GroupEffort(id)) // a group in it at a level of its own
@@ -790,6 +786,11 @@ func (m model) viewGroup() string {
 		}
 		if slices.Contains(g.Matched, id) {
 			name += sMuted.Render(" · " + tr("by pattern"))
+		}
+		if slices.Contains(unruled, id) {
+			name += sMuted.Render(" · "+tr("only by rule")) + sBad.Render(" · "+tr("no rule names it"))
+		} else if g.IsRuleOnly(id) {
+			name += sMuted.Render(" · " + tr("only by rule"))
 		}
 		if m.memberOff(id) {
 			name += sMuted.Render(" · " + tr("switched off: skipped until it is on again"))

@@ -174,6 +174,7 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 		body, _ = json.Marshal(obj)
 	}
 	w, done := restoring(w)
+	keepURLs(w) // images and video tasks alone (nativeArkPath)
 	defer done()
 	// the model the body names, for its own proxy (Via) and the headers
 	// the user gave it (Sign)
@@ -209,10 +210,12 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 	if res.StatusCode >= 400 {
 		call.Error = fmt.Sprintf("%s answered %d", p.Name, res.StatusCode)
 		if res.StatusCode == http.StatusUnauthorized && r.Context().Err() == nil {
-			s.restSuspendedSide(candidateOf(p, call.Model), res.StatusCode, call.Error)
+			at := candidateOf(p, call.Model)
+			s.restSuspendedSide(&at, res.StatusCode, call.Error)
 		}
 	} else {
-		servedSideKey(candidateOf(p, call.Model))
+		at := candidateOf(p, call.Model)
+		servedSideKey(&at)
 	}
 	s.record(*call)
 	appendUsage(r, usage.Record{Operation: "native", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: call.Model, Requested: call.Model, ProviderAccount: accountOf(p),
@@ -489,6 +492,9 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 	if masked {
 		var done func()
 		w, done = restoring(w)
+		if nativeMakesFiles(at.Path) {
+			keepURLs(w)
+		}
 		defer done()
 	}
 	// the model the body names, for its own proxy (Via) and the headers
@@ -524,6 +530,9 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		return
 	}
 	defer res.Body.Close()
+	if in, ok := r.Context().Value(nativeAnswerKey{}).(func(*http.Response)); ok {
+		in(res)
+	}
 	ct := res.Header.Get("Content-Type")
 	var sn *usageSniffer
 	if strings.Contains(ct, "json") || strings.HasPrefix(ct, "text/event-stream") {
@@ -559,10 +568,12 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 	if res.StatusCode >= 400 {
 		call.Error = fmt.Sprintf("%s answered %d", p.Name, res.StatusCode)
 		if res.StatusCode == http.StatusUnauthorized && r.Context().Err() == nil {
-			s.restSuspendedSide(candidateOf(p, call.Model), res.StatusCode, call.Error)
+			at := candidateOf(p, call.Model)
+			s.restSuspendedSide(&at, res.StatusCode, call.Error)
 		}
 	} else {
-		servedSideKey(candidateOf(p, call.Model))
+		at := candidateOf(p, call.Model)
+		servedSideKey(&at)
 	}
 	var u Usage
 	if sn != nil && res.StatusCode < 400 {
@@ -574,6 +585,33 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		ProviderKeyID: provider.KeyID(p.Key), ProviderKeyName: p.KeyName,
 		Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h, Reasoning: u.Reasoning,
 		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header)}, u)
+}
+
+// nativeAnswerKey holds, in a native request's context, a func(*http.Response)
+// the vendor's answer goes through as the vendor wrote it: before any of it
+// is read, and before the values masked in the request are put back.
+type nativeAnswerKey struct{}
+
+// madeFiles are the parts of a path that name an API making images or
+// videos: OpenAI's and those that follow it, Ark's contents/generations,
+// MiniMax's, and DashScope's under services/aigc, whose
+// multimodal-generation talks as well but writes a URL only for a picture.
+var madeFiles = map[string]bool{"images": true, "videos": true, "generations": true,
+	"image_generation": true, "video_generation": true,
+	"image-generation": true, "video-generation": true, "image-synthesis": true, "video-synthesis": true,
+	"text2image": true, "image2image": true, "image2video": true, "multimodal-generation": true}
+
+// nativeMakesFiles says path, one of a vendor's own API, makes images or
+// videos, so its answer says where the vendor keeps what it made
+// (keepURLs). In any other path's answer a URL can be a tool call's own
+// argument, and the values are put back in it.
+func nativeMakesFiles(path string) bool {
+	for seg := range strings.SplitSeq(path, "/") {
+		if madeFiles[seg] {
+			return true
+		}
+	}
+	return false
 }
 
 // refusing is fail for a refusal of magpie's own, made before the vendor

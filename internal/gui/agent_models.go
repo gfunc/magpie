@@ -211,7 +211,7 @@ func fieldsOf(a *agent.Agent, vals map[string]string, own bool) []fieldJSON {
 			gone = f.Gone()
 		}
 		out = append(out, fieldJSON{Key: f.Key, Label: f.Label, Value: vals[f.Key], Options: opts,
-			Unserved: unservedIn(opts, i == 0 && !own, unserved), Setting: settingOf(f.Setting), Gone: gone})
+			Unserved: unservedIn(opts, i == 0 && !own, unserved), Setting: settingOf(f.Setting), Gone: gone, Wire: f.Wire})
 	}
 	return out
 }
@@ -335,7 +335,7 @@ func countModels(id string) modelCountJSON {
 		}
 		c.Shown++
 		if len(c.Names) < countNames {
-			c.Names = append(c.Names, cmp.Or(e.Shown(set), e.Model, e.ID))
+			c.Names = append(c.Names, cmp.Or(e.Shown(&set), e.Model, e.ID))
 		}
 		g := modelGroupJSON{Name: e.Provider.Shown(), Icon: e.Provider.Icon}
 		if e.Group != "" {
@@ -381,7 +381,7 @@ func agentModelList(a *agent.Agent) []agentModelJSON {
 	// added after the agent was narrowed is still in its list to tick
 	n := len(listed)
 	for i, e := range append(listed, kept...) {
-		m := agentModelJSON{ID: e.ID, Name: e.Shown(set), Group: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context,
+		m := agentModelJSON{ID: e.ID, Name: e.Shown(&set), Group: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context,
 			Hidden: off(e.ID), InUse: usedBy(a, vals, e), Own: id == "codex" && provider.CodexOwn(e), Off: every[e.ID]}
 		if i >= n {
 			m.Hidden, m.Kept = true, true
@@ -427,8 +427,11 @@ type leftOutJSON struct {
 	Reason string   `json:"reason,omitempty"`
 	Models []string `json:"models"`
 	// Unlisted: its own "Only through routing groups"; else By are the
-	// groups listing alone that keep its models out
+	// groups listing alone that keep its models out, and, with Grouped,
+	// the groups in this agent's list that its own "Hide those in a routing
+	// group" leaves them to (provider.LeftToGroups)
 	Unlisted bool     `json:"unlisted,omitempty"`
+	Grouped  bool     `json:"grouped,omitempty"`
 	By       []string `json:"by,omitempty"`
 	// Via are the routing groups agents are listed, by name, its models
 	// are used through, the user's own first, then those magpie found (a
@@ -453,7 +456,7 @@ func agentLeftOut(agentID string, models []agentModelJSON) []leftOutJSON {
 			shown[pid] = true
 		}
 	}
-	if es := provider.Unlisted(); len(es) > 0 {
+	if es := provider.UnlistedFor(agentID); len(es) > 0 {
 		// the groups agents are listed, by the "group/<id>" MemberGroups names
 		// them as: a group magpie found is listed as auto/<model> (Ref), so
 		// by its entry's Group; a hidden or turned off one isn't here
@@ -462,7 +465,7 @@ func agentLeftOut(agentID string, models []agentModelJSON) []leftOutJSON {
 		for _, g := range groups {
 			names[provider.GroupPrefix+g.Group] = g
 		}
-		in, by := provider.MemberGroups(), provider.GroupKept()
+		in, by, left := provider.MemberGroups(), provider.GroupKept(), provider.LeftToGroups(agentID)
 		named := map[string]bool{}
 		set := settings.Shared() // Model IDs as names, read once for the list
 		for _, e := range es {
@@ -476,7 +479,7 @@ func agentLeftOut(agentID string, models []agentModelJSON) []leftOutJSON {
 				out = append(out, leftOutJSON{ID: pid, Name: e.Provider.Shown(), Icon: e.Provider.Icon, Models: []string{}, Unlisted: e.Provider.Unlisted, Via: []string{}})
 			}
 			l := &out[i]
-			l.Models = append(l.Models, cmp.Or(e.Shown(set), e.Model))
+			l.Models = append(l.Models, cmp.Or(e.Shown(&set), e.Model))
 			for _, g := range in[e.ID] {
 				if ge, ok := names[g]; ok {
 					if n := cmp.Or(ge.Name, ge.Group); !slices.Contains(l.Via, n) {
@@ -486,9 +489,12 @@ func agentLeftOut(agentID string, models []agentModelJSON) []leftOutJSON {
 				}
 			}
 			if !l.Unlisted {
-				for _, n := range by[e.ID] {
-					if !slices.Contains(l.By, n) {
-						l.By = append(l.By, n)
+				l.Grouped = l.Grouped || len(left[e.ID]) > 0
+				for _, ns := range [][]string{by[e.ID], left[e.ID]} {
+					for _, n := range ns {
+						if !slices.Contains(l.By, n) {
+							l.By = append(l.By, n)
+						}
 					}
 				}
 			}

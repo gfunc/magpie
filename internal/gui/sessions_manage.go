@@ -18,6 +18,7 @@ import (
 
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/labels"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
@@ -43,6 +44,8 @@ type managedJSON struct {
 	// Keys: the gateway's other "agent|id" keys for it than its own
 	// (sessions.GatewayKeys), for the page to find its speed by
 	Keys []string `json:"keys,omitempty"`
+	// Labels are the user's own labels on it
+	Labels []string `json:"labels,omitempty"`
 }
 
 // otherKeys are s's gateway keys but its own agent|id.
@@ -56,7 +59,7 @@ func otherKeys(s sessions.Session) []string {
 
 // listedGateway are the gateway sessions the session lists show: not those
 // deleted here (sessions.DeleteGateway) and not used since.
-func listedGateway(gs []usage.GatewaySession) []usage.GatewaySession {
+func listedGateway(gs []usage.GatewayLast) []usage.GatewayLast {
 	hidden := sessions.GatewayHidden()
 	out := gs[:0:0]
 	for _, g := range gs {
@@ -181,7 +184,7 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 		out := struct {
 			Agents   []manageAgentJSON `json:"agents"`
 			Agent    string            `json:"agent"`
-			Sessions []managedJSON     `json:"sessions"`
+			Sessions []managedJSON     `json:"-"` // written by writeJSONRows
 			Terminal bool              `json:"terminal"`
 			Trash    []trashedJSON     `json:"trash"`
 			TrashDir string            `json:"trashDir"`
@@ -203,11 +206,16 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			// first; More: there are rows after them
 			Total int  `json:"total"`
 			More  bool `json:"more,omitempty"`
+			// Labels are every label in use, whatever agent's session it
+			// is on, to put on another
+			Labels []labels.Count `json:"labels,omitempty"`
 		}{Reads: readsNow(), Agents: []manageAgentJSON{}, Sessions: []managedJSON{}, Terminal: runtime.GOOS == "darwin" && !isWeb(w),
 			Trash: trashJSON(looks), TrashDir: tilde(sessions.TrashDir()), Recorded: sessions.HasGatewayConversations()}
 		s := settings.Shared()
 		out.Recording, out.KeepDays, out.KeepMB = s.GatewayConversations, s.GatewayKeepDays, s.GatewayKeepMB
 		out.Home, _ = os.UserHomeDir()
+		marked := sessionLabels()
+		out.Labels = marked.Counts()
 		q := r.URL.Query()
 		want := q.Get("agent")
 		gateway := usage.EveryGatewaySession()
@@ -352,7 +360,7 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 		view := sessions.Manage(sessions.ManageAsk{Native: of, Keeps: keeps, Pick: pick, Page: page})
 		if out.Agent != "" {
 			var modelEffort map[string][]sessions.ModelEffort
-			if out.Agent == "codex" || out.Agent == sessions.EveryAgent {
+			if effortAsked(r) && (out.Agent == "codex" || out.Agent == sessions.EveryAgent) {
 				modelEffort = codexEffortNow(usage.All)
 			}
 			since := time.Now()
@@ -380,7 +388,7 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 					addCodexModelEffort(&gs, modelEffort)
 					// its size is the conversation text magpie recorded of it
 					m := sessions.Managed{Session: gs, Deletable: true, Size: records.Size(gs.Agent, gs.ID)}
-					out.Sessions = append(out.Sessions, managedJSON{Managed: m, Via: vias.Of(gs.Agent + "|" + gs.ID)})
+					out.Sessions = append(out.Sessions, managedJSON{Managed: m, Via: vias.Of(gs.Agent + "|" + gs.ID), Labels: labelsOf(marked, &gs)})
 					continue
 				}
 				s := &list[0]
@@ -390,10 +398,12 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 				via := viaOf(vias, s.Session)
 				// plain claude's or claude-magpie's, by where its last turn went
 				sessions.ClaudeSide(&s.Session, usage.LastVia(via))
-				out.Sessions = append(out.Sessions, managedJSON{Managed: *s, Via: via, Keys: otherKeys(s.Session)})
+				out.Sessions = append(out.Sessions, managedJSON{Managed: *s, Via: via, Keys: otherKeys(s.Session), Labels: labelsOf(marked, &s.Session)})
 			}
 		}
-		writeJSON(rw, out)
+		// 500 rows are ~500 KB, asked for on every visit to the page, and
+		// one or two of them change while an agent works
+		writeJSONRows(rw, r, "sessions", rowsOf[managedJSON](out.Sessions), out)
 	})
 	// search is the sessions of ?agent= whose conversation says ?q=, newest
 	// first, each with the words round its first match (YOU on Discord). A
@@ -619,7 +629,7 @@ func searchSessions(ctx context.Context, agentID, query string, typed bool, budg
 			jobs = append(jobs, searchJob{sessions.Session{Gateway: true, Agent: m.Agent, ID: m.ID}, m.Last})
 		}
 	}
-	for _, g := range listedGateway(usage.GatewaySessions(time.Time{}, nil)) {
+	for _, g := range listedGateway(usage.GatewayLasts()) {
 		if g.Agent == agentID && !native[g.ID] {
 			jobs = append(jobs, searchJob{sessions.Session{Gateway: true, Agent: g.Agent, ID: g.ID}, g.Last})
 		}
@@ -647,7 +657,7 @@ func searchEvery(ctx context.Context, query string, typed bool, budget time.Dura
 	if err != nil && !errors.Is(err, sessions.ErrNoWords) {
 		return out, err
 	}
-	listed := listedGateway(usage.GatewaySessions(time.Time{}, nil))
+	listed := listedGateway(usage.GatewayLasts())
 	of := map[string]bool{}
 	for _, g := range listed {
 		of[g.Agent] = true
@@ -798,11 +808,11 @@ type DeletedSessions struct {
 func deleteSessions(agentID string, ids []string) DeletedSessions {
 	// the gateway sessions as listed: those with no native session
 	native := sessions.NativeIDs(map[string]bool{agentID: true})[agentID]
-	listed := map[string]usage.GatewaySession{}
+	listed := map[string]usage.GatewayLast{}
 	// every gateway session by its key, whose record a native
 	// session's delete hides (sessions.DeleteSeen)
 	seen := map[string]bool{}
-	for _, g := range listedGateway(usage.GatewaySessions(time.Time{}, nil)) {
+	for _, g := range listedGateway(usage.GatewayLasts()) {
 		seen[g.Agent+"|"+g.ID] = true
 		if g.Agent == agentID && !native[g.ID] {
 			listed[g.ID] = g
@@ -846,7 +856,7 @@ func TrashAgentSessions(agentID string) DeletedSessions {
 		}
 	}
 	native := sessions.NativeIDs(map[string]bool{agentID: true})[agentID]
-	for _, g := range listedGateway(usage.GatewaySessions(time.Time{}, nil)) {
+	for _, g := range listedGateway(usage.GatewayLasts()) {
 		if g.Agent == agentID && !native[g.ID] && !have[g.ID] {
 			have[g.ID] = true
 			ids = append(ids, g.ID)

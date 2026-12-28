@@ -32,7 +32,7 @@ type hookInput struct {
 // entries are one hook.
 type hookFormat interface {
 	// Open is the file at path, or why it can't be read as hooks.
-	Open(path string) (hookFile, error)
+	Open(path string) (hooksFileRead, error)
 	// Entry is in as the agent's file spells it, or why the agent refuses it.
 	Entry(in hookInput) (json.RawMessage, error)
 	// Decode is one entry of the file read back into the Library's terms.
@@ -42,8 +42,10 @@ type hookFormat interface {
 	Same(a, b json.RawMessage) bool
 }
 
-// hookFile is an agent's hooks file as a format read it.
-type hookFile interface {
+// hooksFileRead is an agent's hooks file as a format read it. It is not
+// called hookFile: upstream's tests have a helper of that name that reads
+// an installed plugin's hooks.json.
+type hooksFileRead interface {
 	// List is every entry under the agent's event ev, in file order.
 	List(ev string) ([]json.RawMessage, error)
 	// Lists is every event that has entries, in file order, with them.
@@ -93,7 +95,7 @@ func (f jsonFormat) rootKey() string {
 // listPath is where in the file event ev's list is.
 func (f jsonFormat) listPath(ev string) string { return f.rootKey() + "." + ev }
 
-func (f jsonFormat) Open(path string) (hookFile, error) {
+func (f jsonFormat) Open(path string) (hooksFileRead, error) {
 	doc, err := readHooksFile(path)
 	if err != nil {
 		return nil, err
@@ -176,7 +178,7 @@ func (jsonFormat) Same(a, b json.RawMessage) bool { return canonical(a) == canon
 // each with a [[hooks.<Event>.hooks]] child holding the command.
 type grokFormat struct{}
 
-func (grokFormat) Open(path string) (hookFile, error) {
+func (grokFormat) Open(path string) (hooksFileRead, error) {
 	return &grokFile{path: path}, nil
 }
 

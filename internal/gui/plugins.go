@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -139,6 +138,9 @@ type pluginEntryJSON struct {
 	// Malware is the advisory that calls the installed version malware:
 	// magpie switched it off, and the page says so (Stephen_Liam_ on X)
 	Malware *plugin.Malware `json:"malware,omitempty"`
+	// SafeFrom is the first version without the hole the installed one has:
+	// magpie sends the plugin nothing until it is updated (plugin.Unsafe)
+	SafeFrom string `json:"safeFrom,omitempty"`
 	// Package is the package installed from a git repository, which its
 	// own package.json names
 	Package string `json:"package,omitempty"`
@@ -431,6 +433,10 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		}
 		if m, ok := flagged[e.Spec]; ok {
 			j.Malware = &m
+		}
+		if why := plugin.Unsafe(e); why != nil && !e.Off {
+			j.SafeFrom = why.From
+			j.Error = why.Error()
 		}
 		if j.Providers == nil {
 			j.Providers = []string{}
@@ -872,7 +878,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		if plugin.MarketReading() {
 			out["stale"] = true
 		}
-		writeJSON(rw, out)
+		writeJSONSame(rw, r, out)
 	})
 	// the agents a suggested plugin adds that aren't installed here: the
 	// Agents page's Install another agent says Plugins has them
@@ -936,7 +942,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 				out["why"] = w
 			}
 		}
-		writeJSON(rw, out)
+		writeJSONSame(rw, r, out)
 	})
 	// the commit each installed git plugin's repository is at now (asked
 	// at most every ten minutes), by spec; one that didn't answer is left
@@ -1109,7 +1115,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 			// autoupdate's: "on", "off", or "" for magpie's default
 			Value string
 			// add's: the warnings of the plugin check the user saw and
-			// installed past (pluginHold)
+			// installed past (library.HoldPackage)
 			Seen int
 		}
 		// options' Options weigh up to plugin.MaxOptions, as a page's do
@@ -1132,7 +1138,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		switch op {
 		case "add":
 			var held *skillscan.Report
-			_, err = addPlugin(pluginHold(ctx, in.Seen, &held), in.Spec)
+			_, err = addPlugin(library.HoldPackage(ctx, in.Seen, &held), in.Spec)
 			if h := (*plugin.CheckHeld)(nil); errors.As(err, &h) && held != nil {
 				writeJSON(rw, map[string]any{"held": map[string]any{"spec": in.Spec, "report": held}})
 				return
@@ -1337,22 +1343,4 @@ func taggedWhyKind(err error) string {
 		return "slow"
 	}
 	return ""
-}
-
-// pluginHold has a new plugin's add read the plugin check over the
-// package bun just fetched, with its install scripts off and before
-// anything loads it, and hold it back (taken out again) when the check
-// warns of more than the seen the user installed past: the page shows
-// the findings, and Install again sends their count. Its report goes in
-// *held.
-func pluginHold(ctx context.Context, seen int, held **skillscan.Report) context.Context {
-	return plugin.WithHold(ctx, func(target string) error {
-		rep, err := library.ScanPackage(target)
-		if err != nil || rep.Warns() <= seen {
-			// a package that can't be read is the add's to refuse
-			return nil
-		}
-		*held = rep
-		return fmt.Errorf("the plugin check found %d warnings", rep.Warns())
-	})
 }

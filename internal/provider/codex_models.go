@@ -321,11 +321,15 @@ func (s *seenVersion) saw(v string) {
 // SawCodexClient notes the version a Codex client's request says it is —
 // its `version` header, else the one in its User-Agent (codex_cli_rs/0.159.0,
 // Codex Desktop/0.159.0) — when the request is Codex's (it names an
-// originator, or its User-Agent is codex_…).
+// originator, or its User-Agent is codex_…), and what the Codex app says
+// of itself (codexAppSeen).
 func SawCodexClient(h http.Header) {
 	ua := h.Get("User-Agent")
 	if h.Get("originator") == "" && !strings.HasPrefix(strings.ToLower(ua), "codex") {
 		return
+	}
+	if m := codexBuildRe.FindStringSubmatch(ua); m != nil && codexVersionRe.MatchString(m[1]) {
+		codexAppSeen.saw(m[1], m[2])
 	}
 	v := claudeSemverRE.FindString(h.Get("version"))
 	if v == "" {
@@ -341,7 +345,7 @@ func SawCodexClient(h http.Header) {
 	codexSeen.saw(v)
 }
 
-// ForgetCodexClientsForTest forgets the Codex version the gateway saw a
+// ForgetCodexClientsForTest forgets the Codex versions the gateway saw a
 // client say it was and the one it found installed, for a test that asks
 // what the pool says it is: both are kept for the process's life (the
 // installed one for ten minutes, read in whichever test's HOME asked
@@ -351,6 +355,7 @@ func ForgetCodexClientsForTest() {
 	codexSeen.Lock()
 	codexSeen.v = ""
 	codexSeen.Unlock()
+	codexAppSeen.forget()
 	codexVersionCache.Lock()
 	codexVersionCache.v, codexVersionCache.at = "", time.Time{}
 	codexVersionCache.Unlock()
@@ -859,7 +864,23 @@ func CodexNativeHidden() map[string]bool {
 	if !only && len(HiddenModels("codex")) == 0 && len(AgentsOff()) == 0 && bars == nil {
 		return nil
 	}
-	off := ModelOff("codex")
+	return codexNativeOut(ModelOff("codex"), bars)
+}
+
+// CodexNativeOff is CodexNativeHidden without what the user only left out
+// of Codex's own list: the account's slugs Codex's background work isn't
+// put on either (CodexBackgroundModels).
+func CodexNativeOff() map[string]bool {
+	off, bars := AgentsOff(), KeptFrom("codex")
+	if len(off) == 0 && bars == nil {
+		return nil
+	}
+	return codexNativeOut(func(id string) bool { return off[id] }, bars)
+}
+
+// codexNativeOut is the slugs of the ChatGPT accounts' own models that off
+// or bars leaves out.
+func codexNativeOut(off func(id string) bool, bars func(Entry) bool) map[string]bool {
 	out := map[string]bool{}
 	// read where catalogOf("codex") copies them from: it keeps every one
 	// of the accounts' own (CodexOwn) and no group is one, and its copy of
@@ -1050,7 +1071,7 @@ func CodexNativePicked() (map[string]bool, bool) {
 		// own is left whole
 		avail := p.Available()
 		keep := map[string]bool{}
-		for _, m := range p.FreeOf(settings.Shared(), avail) {
+		for _, m := range p.FreeOf(settings.Ref(), avail) {
 			keep[m.ID] = true
 		}
 		return keep, len(avail) > 0
@@ -1172,7 +1193,31 @@ func CodexNativeCompact() func(slug string) int {
 	s := settings.Shared()
 	typed := s.ForAgent("codex").CompactTyped()
 	pct := s.CompactPercent("codex")
-	return func(slug string) int { return settings.AtPercent(cmp.Or(compactOf(s, "codex", slug), typed), pct) }
+	return func(slug string) int { return settings.AtPercent(cmp.Or(compactOf(&s, "codex", slug), typed), pct) }
+}
+
+// CodexNativeSizes puts the windows and thresholds the user set for the
+// ChatGPT account's own models on an entry of Codex's list: the gateway does
+// it to each entry it hands Codex, and the Agents page to the one it counts
+// Codex's compaction points from (agent.CodexAsyncPointsNow). cached is an
+// entry of Codex's own cache, which keeps what magpie handed Codex last and
+// takes the account's own window back when none is set.
+func CodexNativeSizes(cached bool) func(e map[string]any) {
+	window, capAt := CodexNativeWindow(cached), settings.Ref().ContextCap
+	compact := CodexNativeCompact()
+	return func(e map[string]any) {
+		slug, _ := e["slug"].(string)
+		base, _ := e["context_window"].(float64) // decoded backend or cache JSON
+		top, _ := e["max_context_window"].(float64)
+		if n, most, ok := window(slug, int(base), int(top)); ok {
+			codexcat.Window(e, n, most)
+		} else {
+			// none the user set: the longest context for every model
+			// holds (settings.ContextCap)
+			codexcat.Cap(e, capAt)
+		}
+		codexcat.Compacts(e, compact(slug), cached)
+	}
 }
 
 // codexWindowsTag is the windows and thresholds the user set on the codex
@@ -1181,15 +1226,15 @@ func CodexNativeCompact() func(slug string) int {
 func codexWindowsTag() []catalog.Model {
 	p, _ := find(All(), "codex")
 	var out []catalog.Model
-	for k, n := range settings.Shared().ModelCompacts {
+	for k, n := range settings.Ref().ModelCompacts {
 		if model, ok := strings.CutPrefix(k, "codex/"); ok {
 			out = append(out, catalog.Model{ID: "~compact-at:" + model, Context: n})
 		}
 	}
 	slices.SortFunc(out, func(a, b catalog.Model) int { return strings.Compare(a.ID, b.ID) })
-	if n := settings.Shared().ContextCap; n > 0 {
+	if n := settings.Ref().ContextCap; n > 0 {
 		id := "~cap"
-		if settings.Shared().ContextCapAll {
+		if settings.Ref().ContextCapAll {
 			id = "~capall"
 		}
 		out = append(out, catalog.Model{ID: id, Context: n})
@@ -1197,7 +1242,7 @@ func codexWindowsTag() []catalog.Model {
 	for _, k := range slices.Sorted(maps.Keys(p.Contexts)) {
 		out = append(out, catalog.Model{ID: "=" + k, Context: p.Contexts[k]})
 	}
-	agent := settings.Shared().AgentContexts["codex"]
+	agent := settings.Ref().AgentContexts["codex"]
 	for _, k := range slices.Sorted(maps.Keys(agent)) {
 		out = append(out, catalog.Model{ID: "~agent-window:" + k, Context: agent[k]})
 	}
@@ -1250,7 +1295,7 @@ func codexListedIf(shown []Entry, find func(id string) (Group, []Member, bool), 
 				m.Members = append(m.Members, member.Provider.ID+"/"+member.Model)
 			}
 		}
-		m.Compact = CompactFor(s, e, find)
+		m.Compact = CompactFor(&s, e, find)
 		CodexTiersWith(&m, e, members, ultra)
 		CodexSeals(&m, e, members)
 		ms = append(ms, m)

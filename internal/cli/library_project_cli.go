@@ -2,16 +2,19 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/library"
+	"github.com/yetone/magpie/internal/proc"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const libraryProjectUsage = `magpie library project [--json]      the projects (Library › Projects) and the skills each has
@@ -528,12 +531,26 @@ func listProjects(dir string, asJSON bool) error {
 	return nil
 }
 
-// quoteArg is a path as a shell takes it back.
-func quoteArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"$`\\!*?[]{}()&;|<>#~") {
+// quoteArg is an argument as a shell takes it back, PowerShell on Windows.
+func quoteArg(s string) string { return quoteArgFor(s, runtime.GOOS) }
+
+func quoteArgFor(s, goos string) string {
+	special := " \t\r\n'\"$`\\!*?[]{}()&;|<>#~"
+	if goos == "windows" {
+		special += ",@%^‘’‚‛“”„"
+	}
+	if s != "" && !strings.ContainsAny(s, special) && !strings.ContainsFunc(s, unicode.IsControl) {
 		return s
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	if goos != "windows" {
+		return proc.ShellQuote(s)
+	}
+	// cmd.exe knows double quotes alone: those, where PowerShell reads all
+	// of it as it is
+	if s != "" && !strings.ContainsAny(s, "\r\n\"$`%!“”„") && !strings.HasSuffix(s, `\`) {
+		return `"` + s + `"`
+	}
+	return proc.PowerShellQuote(s)
 }
 
 // projectInstrCmd is magpie library project instructions …: the project's

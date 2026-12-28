@@ -14,20 +14,20 @@ const artDir = path.resolve(__dirname, "../../artifact");
 const read = (f) => fs.readFileSync(path.join(artDir, f), "utf8");
 const shellJS = read("shell.js"), shellCSS = read("shell.css"), runtimeJS = read("runtime.js");
 
-const ENDED = "OpenAI ended gpt-4o-mini-tts on 2027-01-06. magpie has no other text-to-speech model set up: add a provider that has one, such as Gemini. (The model `gpt-4o-mini-tts` has been deprecated, learn more here: https://platform.openai.com/docs/deprecations)";
+const ENDED = "OpenAI ended gpt-4o-mini-tts on 2027-01-06. magpie has no other text-to-speech model set up: add a provider that has one, such as Gemini or DeepSeek. (The model `gpt-4o-mini-tts` has been deprecated, learn more here: https://platform.openai.com/docs/deprecations)";
 const PICKED = "OpenAI ended tts-1 on 2027-01-06. Pick another text-to-speech model in magpie's Settings › Models › Speech. (The model `tts-1` has been deprecated)";
-const NONE = "OpenAI ended its text-to-speech models on 2027-01-06. Add another provider that has one, such as Gemini.";
+const NONE = "OpenAI ended its text-to-speech models on 2027-01-06. Add another provider that has one, such as Gemini or DeepSeek.";
 // the same as the viewer reads it: what to do, without OpenAI's answer
 const SHORT = {
-  en: ["OpenAI ended gpt-4o-mini-tts on 2027-01-06. Add another provider, such as Gemini.", "OpenAI ended tts-1 on 2027-01-06. Pick another model in Settings.", NONE],
-  zh: ["OpenAI 已于 2027-01-06 停用 gpt-4o-mini-tts。请添加另一个供应商，例如 Gemini。", "OpenAI 已于 2027-01-06 停用 tts-1。请在设置里另选一个模型。", "OpenAI 已于 2027-01-06 停用它的文字转语音模型。请添加另一个供应商，例如 Gemini。"],
-  "zh-TW": ["OpenAI 已於 2027-01-06 停用 gpt-4o-mini-tts。請新增另一個供應商，例如 Gemini。", "OpenAI 已於 2027-01-06 停用 tts-1。請在設定裡另選一個模型。", "OpenAI 已於 2027-01-06 停用它的文字轉語音模型。請新增另一個供應商，例如 Gemini。"],
-  ja: ["OpenAI は 2027-01-06 に gpt-4o-mini-tts の提供を終了しました。Gemini など、別のプロバイダを追加してください。", "OpenAI は 2027-01-06 に tts-1 の提供を終了しました。設定で別のモデルを選んでください。", "OpenAI は 2027-01-06 にテキストから音声のモデルの提供を終了しました。Gemini など、別のプロバイダを追加してください。"],
-  de: ["OpenAI hat gpt-4o-mini-tts am 2027-01-06 eingestellt. Füge einen anderen Anbieter hinzu, z. B. Gemini.", "OpenAI hat tts-1 am 2027-01-06 eingestellt. Wähle in den Einstellungen ein anderes Modell.", "OpenAI hat seine Modelle für Text zu Sprache am 2027-01-06 eingestellt. Füge einen anderen Anbieter hinzu, z. B. Gemini."],
-  ko: ["OpenAI가 2027-01-06에 gpt-4o-mini-tts 제공을 종료했어요. Gemini 같은 다른 provider를 추가하세요.", "OpenAI가 2027-01-06에 tts-1 제공을 종료했어요. 설정에서 다른 모델을 고르세요.", "OpenAI가 2027-01-06에 텍스트 음성 변환 모델 제공을 종료했어요. Gemini 같은 다른 provider를 추가하세요."],
+  en: ["OpenAI ended gpt-4o-mini-tts on 2027-01-06. Add another provider, such as Gemini or DeepSeek.", "OpenAI ended tts-1 on 2027-01-06. Pick another model in Settings.", NONE],
+  zh: ["OpenAI 已于 2027-01-06 停用 gpt-4o-mini-tts。请添加另一个供应商，例如 Gemini 或 DeepSeek。", "OpenAI 已于 2027-01-06 停用 tts-1。请在设置里另选一个模型。", "OpenAI 已于 2027-01-06 停用它的文字转语音模型。请添加另一个供应商，例如 Gemini 或 DeepSeek。"],
+  "zh-TW": ["OpenAI 已於 2027-01-06 停用 gpt-4o-mini-tts。請新增另一個供應商，例如 Gemini 或 DeepSeek。", "OpenAI 已於 2027-01-06 停用 tts-1。請在設定裡另選一個模型。", "OpenAI 已於 2027-01-06 停用它的文字轉語音模型。請新增另一個供應商，例如 Gemini 或 DeepSeek。"],
+  ja: ["OpenAI は 2027-01-06 に gpt-4o-mini-tts の提供を終了しました。Gemini や DeepSeek など、別のプロバイダを追加してください。", "OpenAI は 2027-01-06 に tts-1 の提供を終了しました。設定で別のモデルを選んでください。", "OpenAI は 2027-01-06 にテキストから音声のモデルの提供を終了しました。Gemini や DeepSeek など、別のプロバイダを追加してください。"],
+  de: ["OpenAI hat gpt-4o-mini-tts am 2027-01-06 eingestellt. Füge einen anderen Anbieter hinzu, z. B. Gemini oder DeepSeek.", "OpenAI hat tts-1 am 2027-01-06 eingestellt. Wähle in den Einstellungen ein anderes Modell.", "OpenAI hat seine Modelle für Text zu Sprache am 2027-01-06 eingestellt. Füge einen anderen Anbieter hinzu, z. B. Gemini oder DeepSeek."],
+  ko: ["OpenAI가 2027-01-06에 gpt-4o-mini-tts 제공을 종료했어요. Gemini나 DeepSeek 같은 다른 provider를 추가하세요.", "OpenAI가 2027-01-06에 tts-1 제공을 종료했어요. 설정에서 다른 모델을 고르세요.", "OpenAI가 2027-01-06에 텍스트 음성 변환 모델 제공을 종료했어요. Gemini나 DeepSeek 같은 다른 provider를 추가하세요."],
 };
 // any other reason is the vendor's own words
-const VENDORS = "OpenAI no longer serves tts-1. magpie has no other text-to-speech model set up: add a provider that has one, such as Gemini. (gone)";
+const VENDORS = "OpenAI no longer serves tts-1. magpie has no other text-to-speech model set up: add a provider that has one, such as Gemini or DeepSeek. (gone)";
 const OUT = "the voice's account is out of credit (insufficient_quota)";
 const SAID = {
   en: ["No voice", "No voice: ", "Voice call", "the browser didn't play the reply", "Can't hear you", "Can't hear you: ", "the voice model didn't connect"],
@@ -42,8 +42,8 @@ const SAID = {
 const SERVER = ["the voice model answered with an error (out_of_credit)", "the voice model ended the call; Magpie's Usage says why", "Magpie ended the call: something in it may not be sent"];
 const SERVED = {
   en: SERVER,
-  zh: ["语音模型返回了错误 (out_of_credit)", "语音模型结束了通话，原因见 Magpie 的用量", "Magpie 断开了语音：里面有不允许发出的内容"],
-  "zh-TW": ["語音模型傳回了錯誤 (out_of_credit)", "語音模型結束了通話，原因見 Magpie 的用量", "Magpie 中斷了語音：裡面有不允許送出的內容"],
+  zh: ["语音模型返回了错误 (out_of_credit)", "语音模型结束了通话，原因见 magpie 的用量", "magpie 断开了语音：里面有不允许发出的内容"],
+  "zh-TW": ["語音模型傳回了錯誤 (out_of_credit)", "語音模型結束了通話，原因見 magpie 的用量", "magpie 中斷了語音：裡面有不允許送出的內容"],
   ja: ["音声モデルがエラーを返しました (out_of_credit)", "音声モデルが通話を終えました。理由は Magpie の使用量にあります", "Magpie が音声を切りました：送信できない内容がありました"],
   de: ["Das Sprachmodell hat mit einem Fehler geantwortet (out_of_credit)", "Das Sprachmodell hat den Anruf beendet; den Grund zeigt Magpie unter Nutzung", "Magpie hat die Sprachverbindung beendet: etwas darin darf nicht gesendet werden"],
   ko: ["음성 모델이 오류로 답했어요 (out_of_credit)", "음성 모델이 통화를 끝냈어요. 이유는 Magpie의 사용량에 있어요", "Magpie가 음성을 끊었어요: 보낼 수 없는 내용이 있었어요"],

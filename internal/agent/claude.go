@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -832,6 +833,14 @@ func claudeIn(at place) *Agent {
 		return claudeAt(at, files[0], &stale)
 	}, path)
 }
+
+// what Check says of the key Claude Code sends magpie: one set where it
+// keeps its claude.ai sign-in, or none where it sends magpie's
+var (
+	noticeClaudeKeySet   = newNotice("Claude Code's ANTHROPIC_AUTH_TOKEN ({file}) is set, so Claude Code sends magpie that key, not its claude.ai sign-in as magpie set it.")
+	noticeClaudeKeyGone  = newNotice("Claude Code's ANTHROPIC_AUTH_TOKEN ({file}) is gone, so Claude Code sends magpie its claude.ai sign-in, if it has one, not magpie's key — to keep it so, set its sign-in to claude.ai.")
+	noticeClaudeKeyEmpty = newNotice("Claude Code's ANTHROPIC_AUTH_TOKEN ({file}) is empty, so Claude Code sends magpie its claude.ai sign-in, if it has one, not magpie's key — to keep it so, set its sign-in to claude.ai.")
+)
 
 // claudeAt is claudeIn's agent with its settings.json at path: the file's
 // own, or its text in memory while a change to it is made (oneWrite).
@@ -3555,18 +3564,16 @@ func claudeAt(at place, path string, stale *string) *Agent {
 			// which a key there would take the place of; magpie's otherwise,
 			// one gone sending that sign-in instead, if it has one
 			tok, has := getEnv("ANTHROPIC_AUTH_TOKEN")
-			where := "Claude Code's ANTHROPIC_AUTH_TOKEN (" + filepath.Base(path) + ")"
 			switch {
 			case keepSignIn() && tok != "":
-				return where + " is set, so Claude Code sends magpie that key, not its claude.ai sign-in as magpie set it"
+				return noticeClaudeKeySet.say("file", filepath.Base(path))
 			case keepSignIn():
 				return ""
 			case tok == "" && signInHere():
-				how := "is gone"
 				if has {
-					how = "is empty"
+					return noticeClaudeKeyEmpty.say("file", filepath.Base(path))
 				}
-				return where + " " + how + ", so Claude Code sends magpie its claude.ai sign-in, if it has one, not magpie's key — to keep it so, set its sign-in to claude.ai"
+				return noticeClaudeKeyGone.say("file", filepath.Base(path))
 			}
 			// the plain key an older magpie wrote a config folder's Claude
 			// Code still reaches it; the next sync writes the folder's own
@@ -4071,6 +4078,70 @@ func ClassifierStandIn(agent, model string) string {
 		return m
 	}
 	return wslClaudeClassifier(model)
+}
+
+// claudeCalled is how this computer's Claude Code settings.json was when
+// ClaudeCalled last looked, and whether a round of it is under way.
+var claudeCalled struct {
+	sync.Mutex
+	path    string
+	size    int64
+	mod     time.Time
+	running bool
+	rounds  sync.WaitGroup
+}
+
+// claudeSettle is the wait settings.json is left alone for before
+// ClaudeCalled reads it. A model picked in magpie is written there first and noted in
+// the stash after: read between the two, every tier looks like one the
+// user put on the new model, and is kept off the next move for good.
+var claudeSettle = func() { time.Sleep(500 * time.Millisecond) }
+
+// ClaudeCalled brings Claude Code's tiers along to a main model /model has
+// moved (Agent.Follow), when a request of this computer's Claude Code
+// arrives and its settings.json has changed since the one before. Only
+// magpie's window ran Follow, as it draws the Agents page: with the window
+// closed, or magpie run without one, ANTHROPIC_DEFAULT_HAIKU_MODEL stayed
+// on the model before, and Claude Code's titles and other small calls went
+// on going there after a switch to another vendor's (JackyFill on X). An
+// unchanged file costs a stat, and no request waits for the rest. For
+// gateway.ClaudeCalled.
+func ClaudeCalled() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	path := filepath.Join(here(home).claudeDir(), "settings.json")
+	c := &claudeCalled
+	// changed notes how the file is, and says whether that is news
+	changed := func() bool {
+		st, err := os.Stat(path)
+		if err != nil || c.path == path && c.size == st.Size() && c.mod.Equal(st.ModTime()) {
+			return false
+		}
+		c.path, c.size, c.mod = path, st.Size(), st.ModTime()
+		return true
+	}
+	c.Lock()
+	defer c.Unlock()
+	if c.running || !changed() {
+		return
+	}
+	c.running = true
+	c.rounds.Add(1)
+	go func() {
+		defer c.rounds.Done()
+		for more := true; more; {
+			claudeSettle()
+			c.Lock()
+			more = changed()
+			c.Unlock()
+		}
+		_ = claude(home).Follow()
+		c.Lock()
+		c.running = false
+		c.Unlock()
+	}()
 }
 
 // claudeClassifierIn is ClassifierStandIn for the Claude Code at a place:

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/backup"
+	"github.com/yetone/magpie/internal/redirect"
 )
 
 // folder and file are where the backup lives under the address given.
@@ -169,6 +170,7 @@ type dav struct {
 	noMove bool
 	// userAgent is Config.UserAgent, "" for Go's own
 	userAgent string
+	sub       sub
 }
 
 func newDAV(c Config) (*dav, error) {
@@ -230,6 +232,11 @@ func (d *dav) send(ctx context.Context, method, u string, body []byte, h map[str
 	if err := limited("WebDAV", res.StatusCode, res.Header); err != nil {
 		res.Body.Close()
 		return nil, err
+	}
+	// one that wasn't followed (redirect.Bare)
+	if to := redirect.Where(res); to != "" {
+		res.Body.Close()
+		return nil, fmt.Errorf("the WebDAV server redirects to %s (HTTP %d), where the sync isn't sent: set that address if the server has moved there", to, res.StatusCode)
 	}
 	return res, nil
 }
@@ -302,7 +309,8 @@ func (d *dav) there(ctx context.Context, u string) bool {
 		return true
 	}
 	res.Body.Close()
-	return res.StatusCode >= 200 && res.StatusCode < 300
+	// one sent elsewhere isn't one that isn't there
+	return res.StatusCode >= 200 && res.StatusCode < 400
 }
 
 // get reads the backup; nil data and no error when there is none yet, and
@@ -475,7 +483,13 @@ func tempName(data []byte) string {
 	return tempFor(h)
 }
 
-func tempFor(head string) string { return file + "." + head[:min(len(head), 16)] + ".part" }
+func tempFor(head string) string { return file + "." + head[:min(len(head), 16)] + tempExt }
+
+// tempExt ends the temporary file's name. It was .part once, a
+// name Nextcloud keeps for its own uploads and answers 400 to, whatever its
+// config says, so every write over a backup there failed (#8863; fadelldan
+// on X).
+const tempExt, oldTempExt = ".tmp", ".part"
 
 // dropTemp removes the temporary file the write s went up as, if a cut
 // left one there.
@@ -484,6 +498,8 @@ func (d *dav) dropTemp(ctx context.Context, s *sending) {
 		return
 	}
 	d.drop(ctx, tempFor(s.Head))
+	// one cut off by a magpie from before tempExt changed
+	d.drop(ctx, strings.TrimSuffix(tempFor(s.Head), tempExt)+oldTempExt)
 }
 
 // drop removes name from magpie's folder: best effort, on its own short
@@ -496,6 +512,28 @@ func (d *dav) drop(ctx context.Context, name string) {
 		res.Body.Close()
 	}
 }
+
+// nameRefused is a PUT answer that may be about the temporary file's name
+// and not about the write: the name isn't one the server takes (400, 422),
+// or files of its kind aren't allowed there (403, 405, 415). The write then
+// goes straight to the real name, and a refusal of that one is said as it is.
+func nameRefused(code int) bool {
+	switch code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusMethodNotAllowed,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
+// statusError is a write the server refused, with the status it answered.
+type statusError struct {
+	code int
+	err  error
+}
+
+func (e *statusError) Error() string { return e.err.Error() }
+func (e *statusError) Unwrap() error { return e.err }
 
 // moveRefused is a MOVE answer that says the server can't do it here: not
 // as asked (400), not allowed (403, 405), not done (501), not to that
@@ -543,6 +581,10 @@ func (d *dav) putMoved(ctx context.Context, data []byte, etag string) (v version
 	tmp := tempName(data)
 	if _, err := d.putAs(ctx, tmp, data, ""); err != nil {
 		d.drop(ctx, tmp)
+		if se := (*statusError)(nil); errors.As(err, &se) && nameRefused(se.code) {
+			d.noMove = true
+			return version{}, false, nil
+		}
 		return version{}, true, err
 	}
 	res, err := d.send(ctx, "MOVE", d.url(folder, tmp), nil, map[string]string{"Destination": real, "Overwrite": "T"})
@@ -639,7 +681,7 @@ func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) 
 		case res.StatusCode == http.StatusPreconditionFailed:
 			return version{}, errChanged
 		case res.StatusCode == http.StatusForbidden && (try > 0 || d.there(ctx, d.url(folder)+"/")):
-			return version{}, d.forbidden(ctx)
+			return version{}, &statusError{res.StatusCode, d.forbidden(ctx)}
 		// a 403 for a folder not there (a Synology) is made as a 404 is
 		case (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusForbidden) && try == 0:
 			if err := d.mkcol(ctx); err != nil {
@@ -649,7 +691,7 @@ func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) 
 		case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict:
 			return version{}, d.nowhere(ctx, res.StatusCode)
 		}
-		return version{}, fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)
+		return version{}, &statusError{res.StatusCode, fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)}
 	}
 }
 

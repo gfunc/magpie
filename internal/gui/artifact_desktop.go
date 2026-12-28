@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/yetone/magpie/internal/artifact"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -465,9 +466,8 @@ func (a *wailsArtifactWindow) SetTray(opts map[string]any) {
 		if len(opts) == 0 {
 			return
 		}
-		tr := a.app.SystemTray.New()
+		tr := newTray(a.app)
 		applyTrayOpts(tr, "", opts, nil)
-		tr.Run()
 		a.mu.Lock()
 		if a.w != nil {
 			a.tray = tr
@@ -490,6 +490,13 @@ func (a *wailsArtifactWindow) RemoveTray() {
 
 func (a *wailsArtifactWindow) ShowNotification(title, body string) {
 	_ = gateway.ShowDesktopOSNotification(title, body)
+}
+
+// newTray is an icon of a page's in the menu bar or tray, up already: Wails
+// runs one made while the app runs. A second Run would put up another, and
+// the first, which has the title and the menu, could never be taken away.
+func newTray(app *application.App) *application.SystemTray {
+	return app.SystemTray.New()
 }
 
 func applyTrayOpts(tr *application.SystemTray, handleID string, opts map[string]any, emit gateway.DesktopEventSink) {
@@ -613,9 +620,8 @@ func (d *wailsDesktopHost) SetTray(artID, handleID string, opts map[string]any, 
 		if old != nil {
 			old.Destroy()
 		}
-		tr := d.app.SystemTray.New()
+		tr := newTray(d.app)
 		applyTrayOpts(tr, handleID, opts, emit)
-		tr.Run()
 		d.mu.Lock()
 		d.trays[artID] = tr
 		d.mu.Unlock()
@@ -646,6 +652,12 @@ func (h *host) installArtifactDesktopHost() {
 
 	var mu sync.Mutex
 	wins := map[string]*wailsArtifactWindow{}
+	// a page open in its own window gets another address once that is closed
+	artifact.OnMovePage(func(id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return wins[id] != nil && wins[id].win() != nil
+	}, func(string, string) {})
 	gateway.SetDesktopWindowOpener(func(id, title, url string, width, height int) (gateway.DesktopWindowController, error) {
 		mu.Lock()
 		existing := wins[id]

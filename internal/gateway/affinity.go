@@ -43,6 +43,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -100,7 +102,7 @@ const (
 // coldAfter is how long p's vendor keeps a prompt cached without it being
 // read: cacheCold, chatGPTCold for a ChatGPT account, or deepseekCold on
 // DeepSeek's own API.
-func coldAfter(p provider.Provider) time.Duration {
+func coldAfter(p *provider.Provider) time.Duration {
 	if p.Account != nil && p.Account.Agent == "codex" {
 		return chatGPTCold
 	}
@@ -120,7 +122,7 @@ func coldAfter(p provider.Provider) time.Duration {
 // plan whose allowance In turn is picked to spread, nor Anthropic's hour,
 // which the agent asks for one write at a time (hourCache): there In turn
 // goes round as the user picked it to.
-func cacheOutlastsTurns(p provider.Provider) bool {
+func cacheOutlastsTurns(p *provider.Provider) bool {
 	return p.VendorHost() == deepseekHost
 }
 
@@ -163,8 +165,12 @@ type Affinity struct {
 	// than weightSlack requests further over its share than the round's
 	// pick, at a new turn: weightedAhead), "compacted" (it goes on from a
 	// plain summary, and stays on the ChatGPT account it is on where
-	// routing would have put another first: stayCompacted).
+	// routing would have put another first: stayCompacted), "compaction"
+	// (its agent compacted it since it was last answered, and routing puts
+	// another first now: resummed).
 	Why string `json:"why"`
+	// summed is which compaction the conversation goes on from (summedOf)
+	summed uint64
 	// compacted: it goes on from a plain summary on the ChatGPT account
 	// put first, whatever Why it is there for (stayCompacted)
 	compacted bool
@@ -220,6 +226,23 @@ type stick struct {
 	// Strict the member pinned to another since is that account gone,
 	// not the same one (Anifalak on Discord). Kept on disk too
 	pin string
+	// summed is which compaction's summary the conversation went on from
+	// when it was answered (summedOf): notSummed for none yet, 0 where it
+	// isn't known. Kept on disk too
+	summed uint64
+	// moved: another key or account answered it before the one that did
+	// last. Kept on disk too
+	moved bool
+	// mixed: moved as the file had it, by a magpie that ran before, so not
+	// all the conversation has sealed is that one's, nor known whose
+	// (attributeSeals)
+	mixed bool
+}
+
+// resummed says whether the agent compacted the conversation since st
+// answered it: summed, the compaction it goes on from now, is another one.
+func (st stick) resummed(summed uint64) bool {
+	return st.summed != 0 && summed != 0 && summed != st.summed
 }
 
 // placed is when routing last had a say in where the conversation goes:
@@ -233,13 +256,13 @@ func (st stick) placed() time.Time { return st.at.Add(-st.turnFor) }
 // next request kept to the account and so to Sonnet, its first member
 // there; the account alone when the model is gone, and behind a remote
 // magpie the provider there alone (sameVendor).
-func (st stick) among(cs []candidate, ok func(candidate) bool) int {
-	for _, same := range []func(candidate) bool{
-		func(c candidate) bool { return c.who() == st.who && c.model == st.model && c.effort == st.effort },
-		func(c candidate) bool { return c.who() == st.who && c.model == st.model },
-		func(c candidate) bool { return c.sameVendor(st.who, st.model) },
+func (st stick) among(cs []candidate, ok func(*candidate) bool) int {
+	for _, same := range []func(*candidate) bool{
+		func(c *candidate) bool { return c.who() == st.who && c.model == st.model && c.effort == st.effort },
+		func(c *candidate) bool { return c.who() == st.who && c.model == st.model },
+		func(c *candidate) bool { return c.sameVendor(st.who, st.model) },
 	} {
-		if i := slices.IndexFunc(cs, func(c candidate) bool { return same(c) && ok(c) }); i >= 0 {
+		if i := indexOf(cs, func(c *candidate) bool { return same(c) && ok(c) }); i >= 0 {
 			return i
 		}
 	}
@@ -405,6 +428,13 @@ type savedStick struct {
 	// TurnFor is its turnFor, in nanoseconds, absent from a file written
 	// before it was kept: such a stick was placed as it was answered
 	TurnFor time.Duration `json:"turnFor,omitempty"`
+	// Summed is its summed, absent from a file written before it was
+	// kept: whether such a stick's conversation was compacted since isn't
+	// known, and it is kept as it was
+	Summed uint64 `json:"summed,omitempty,string"`
+	// Moved is its moved, absent from a file written before it was kept:
+	// what such a stick's conversation has sealed counts as its answerer's
+	Moved bool `json:"moved,omitempty"`
 }
 
 func sticksPath() string { return filepath.Join(filepath.Dir(provider.Path()), "affinity.json") }
@@ -438,7 +468,7 @@ func stickOf(key string) (stick, bool) {
 			continue
 		}
 		sticks.m[k] = stick{rest: v.Rest, who: v.Who, model: v.Model, effort: v.Effort, turn: v.Turn, at: v.At, cacheRead: v.CacheRead, cacheWrite: v.CacheWrite,
-			hour: hourCache{tokens: v.CacheHour, at: v.CacheHourAt}, stoodIn: v.StoodIn, pin: v.Pin, probed: v.Probed, turnFor: v.TurnFor}
+			hour: hourCache{tokens: v.CacheHour, at: v.CacheHourAt}, stoodIn: v.StoodIn, pin: v.Pin, probed: v.Probed, turnFor: v.TurnFor, summed: v.Summed, moved: v.Moved, mixed: v.Moved}
 	}
 	// read before the trim: the file's may be the oldest of them all, and
 	// it is what this request asked for
@@ -632,6 +662,14 @@ func appendSavedStick(b []byte, st *stick) ([]byte, error) {
 	if st.turnFor != 0 {
 		b = append(b, `,"turnFor":`...)
 		b = strconv.AppendInt(b, int64(st.turnFor), 10)
+	}
+	if st.summed != 0 {
+		b = append(b, `,"summed":"`...)
+		b = strconv.AppendUint(b, st.summed, 10)
+		b = append(b, '"')
+	}
+	if st.moved {
+		b = append(b, `,"moved":true`...)
 	}
 	return append(b, '}'), nil
 }
@@ -908,8 +946,13 @@ func strictKeep(scope, mode string, in http.Header, body, written []byte, cs []c
 	if mode != provider.AffinityStrict {
 		return cs, pl, nil
 	}
-	st, had, _ := strictStick(scope, in, stickKey(scope, in, body), written)
-	if !had || time.Since(st.at) > stickKeep || slices.ContainsFunc(cs, st.on) {
+	return strictKeepAt(scope, stickKey(scope, in, body), in, written, cs, pl)
+}
+
+// strictKeepAt is strictKeep of the conversation kept under key in scope.
+func strictKeepAt(scope, key string, in http.Header, written []byte, cs []candidate, pl planned) ([]candidate, planned, []Weighed) {
+	st, had, _ := strictStick(scope, in, key, written)
+	if !had || time.Since(st.at) > stickKeep || someOf(cs, st.on) {
 		return cs, pl, nil
 	}
 	// the left's line for c, as it was left out
@@ -921,7 +964,7 @@ func strictKeep(scope, mode string, in http.Header, body, written []byte, cs []c
 	var back []candidate
 	var order []Weighed
 	for _, c := range pl.capped {
-		if !st.on(c) {
+		if !st.on(&c) {
 			continue
 		}
 		i := leftAt(c)
@@ -936,12 +979,12 @@ func strictKeep(scope, mode string, in http.Header, body, written []byte, cs []c
 		back, order = append(back, c), append(order, w)
 	}
 	if len(back) > 0 {
-		pl.capped = slices.DeleteFunc(slices.Clone(pl.capped), st.on)
+		pl.capped = lessThose(pl.capped, st.on)
 		return append(back, cs...), planned{order: append(order, pl.order...), left: pl.left, held: pl.held, capped: pl.capped, routing: pl.routing, grouped: pl.grouped}, nil
 	}
 	var held []Weighed
 	for _, c := range pl.held {
-		if !st.on(c) {
+		if !st.on(&c) {
 			continue
 		}
 		if i := slices.IndexFunc(pl.left, func(w Weighed) bool { return w.ID == c.rest && w.NoCredits }); i >= 0 {
@@ -950,7 +993,7 @@ func strictKeep(scope, mode string, in http.Header, body, written []byte, cs []c
 	}
 	if len(held) > 0 {
 		// only its own reset, should it spend one by itself, brings it back
-		pl.held = slices.DeleteFunc(slices.Clone(pl.held), func(c candidate) bool { return !st.on(c) })
+		pl.held = lessThose(pl.held, func(c *candidate) bool { return !st.on(c) })
 		return nil, planned{order: nil, left: pl.left, held: pl.held, capped: pl.capped, routing: pl.routing, grouped: pl.grouped}, held[:1]
 	}
 	return cs, pl, nil
@@ -1011,7 +1054,7 @@ func strictCounts(scope string, in http.Header, body []byte, cs []candidate) []c
 	if !had {
 		return cs
 	}
-	return slices.DeleteFunc(cs, func(c candidate) bool { return !st.on(c) })
+	return lessThose(cs, func(c *candidate) bool { return !st.on(c) })
 }
 
 // pinOf is the account p names on another magpie by its own
@@ -1032,11 +1075,11 @@ func pinOf(p provider.Provider) string {
 // (Anifalak on Discord: a key's member re-pinned from an expired account
 // went on with its conversations on the new one). A stick kept before
 // the pin was, or a member pinning none, is judged by its key alone.
-func (st stick) pinned(c candidate) bool { return st.pin == "" || pinOf(c.p) == st.pin }
+func (st stick) pinned(c *candidate) bool { return st.pin == "" || pinOf(c.p) == st.pin }
 
 // on is whether c is the key or account st, a conversation kept strictly,
 // is on: the same vendor (sameVendor), pinned to the same account.
-func (st stick) on(c candidate) bool { return c.sameVendor(st.who, st.model) && st.pinned(c) }
+func (st stick) on(c *candidate) bool { return c.sameVendor(st.who, st.model) && st.pinned(c) }
 
 // goneError is what the agent is told when a conversation a group keeps
 // strictly, set to be refused once its key or account is gone
@@ -1126,7 +1169,7 @@ func strictOnly(cs []candidate, pl planned, at int) ([]candidate, planned) {
 		}
 	}
 	pl.order = order
-	pl.held = slices.DeleteFunc(slices.Clone(pl.held), func(c candidate) bool { return !c.sameVendor(who, model) })
+	pl.held = lessThose(pl.held, func(c *candidate) bool { return !c.sameVendor(who, model) })
 	return out, pl
 }
 
@@ -1135,7 +1178,7 @@ func strictOnly(cs []candidate, pl planned, at int) ([]candidate, planned) {
 func notAmong(cs, kept []candidate) []candidate {
 	var out []candidate
 	for _, c := range cs {
-		if !slices.ContainsFunc(kept, func(k candidate) bool {
+		if !someOf(kept, func(k *candidate) bool {
 			return k.who() == c.who() && k.model == c.model && k.effort == c.effort
 		}) {
 			out = append(out, c)
@@ -1184,7 +1227,8 @@ func affine(scope, mode string, rotate, spread, inOrder, hoursOver bool, in http
 // affineAt is affine of the conversation stickKey names key.
 func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, in http.Header, from provider.Protocol, written []byte, cs []candidate, pl planned) ([]candidate, planned, *Affinity, string) {
 	a := &Affinity{Mode: mode}
-	a.Turn, a.Within = turnOf(from, written)
+	facts := factsOf(from, written)
+	a.Turn, a.Within, a.summed = facts.turn, facts.within, facts.summed
 	var st stick
 	var had bool
 	if mode == provider.AffinityStrict {
@@ -1212,7 +1256,7 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 	}
 	at := -1
 	if had {
-		if at = st.among(cs, func(c candidate) bool { return mode != provider.AffinityStrict || st.pinned(c) }); at >= 0 {
+		if at = st.among(cs, func(c *candidate) bool { return mode != provider.AffinityStrict || st.pinned(c) }); at >= 0 {
 			a.Last = cs[at].rest // as it goes by now
 		}
 	}
@@ -1316,7 +1360,7 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		// Within a turn it stays; Stays: Session and Strict, the user's
 		// own, keep it where it is
 		a.Why = "hours"
-	case !a.Within && !rotate && mode == "" && at > 0 && probeLead(cs[0]) && pl.order[0].Rest == nil:
+	case !a.Within && !rotate && mode == "" && at > 0 && probeLead(&cs[0]) && pl.order[0].Rest == nil:
 		// Speed first gives one request in routes.ProbeEvery of those it
 		// decides to one not measured lately, and a new turn is one: kept
 		// for its cache, an agent's session never had another tried at
@@ -1338,7 +1382,7 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		// one key or account it has (#1016), or every one used up — it
 		// doesn't move
 		a.Why = "spent"
-	case !a.Within && !rotate && mode == "" && at > 0 && pl.order[0].Rest == nil && !pl.order[0].Aside && weightedAhead(cs[0], cs[at]):
+	case !a.Within && !rotate && mode == "" && at > 0 && pl.order[0].Rest == nil && !pl.order[0].Aside && weightedAhead(&cs[0], &cs[at]):
 		// routed by weight, the one that kept it has run more than
 		// weightSlack requests further over its share than the round's
 		// pick: the new turn goes to the pick, sent the conversation
@@ -1347,11 +1391,22 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		// a turn it stays; Stays: Session or Strict, the user's own,
 		// keep it where it is
 		a.Why = "share"
+	case !rotate && mode == "" && at > 0 && st.resummed(a.summed) && pl.order[0].Rest == nil && !pl.order[0].Aside:
+		// its agent compacted the conversation since: of what the vendor
+		// cached only the tools and the system prompt are of use still, so
+		// moving costs little here, within a turn too. An agent left to work by itself
+		// is one turn for hours: in a group whose first model has the
+		// smaller context, the conversation went to the larger one when it
+		// outgrew the first and never came back, its allowance unused
+		// until it expired (Goodwu on Discord). Among ChatGPT accounts it
+		// stays on the one it is on (stayCompacted); Stays: Within a turn,
+		// Session or Strict, the user's own, keep it where it is
+		a.Why = "compaction"
 	case mode == provider.AffinitySession:
 		a.Why = "session"
 	case a.Within:
 		a.Why = "turn"
-	case rotate && mode == "" && cacheOutlastsTurns(cs[at].p) && st.cacheRead+st.cacheWrite >= cacheWorth && time.Since(st.at) <= coldAfter(cs[at].p):
+	case rotate && mode == "" && cacheOutlastsTurns(&cs[at].p) && st.cacheRead+st.cacheWrite >= cacheWorth && time.Since(st.at) <= coldAfter(&cs[at].p):
 		// In turn sends each message the user sends to the next key, a
 		// move costing what the vendor cached. DeepSeek's own API keeps
 		// an unused cache for hours, so going round there sent the whole
@@ -1368,7 +1423,7 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		// what it wrote counts with what it read: the cache a first turn
 		// built is there for the next to read
 		a.Why = "no-cache"
-	case time.Since(st.at) > coldAfter(cs[at].p) && !st.hour.warm(time.Now()):
+	case time.Since(st.at) > coldAfter(&cs[at].p) && !st.hour.warm(time.Now()):
 		// past what the vendor keeps unread (five minutes, longer at
 		// the ChatGPT backend), kept still where the vendor said it
 		// keeps enough for an hour (#2302)
@@ -1386,10 +1441,8 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 			speedKept(cs)
 		}
 		if at > 0 {
-			weightedKept(cs[0], cs[at])
-			cs = append(append([]candidate{cs[at]}, cs[:at]...), cs[at+1:]...)
-			order := append(append([]Weighed{pl.order[at]}, pl.order[:at]...), pl.order[at+1:]...)
-			pl.order = order
+			weightedKept(&cs[0], &cs[at])
+			cs, pl.order = firstTo(cs, at), firstTo(pl.order, at)
 		}
 		for j := range pl.order {
 			pl.order[j].Turn = false // kept, whoever's turn it was
@@ -1398,7 +1451,7 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		a.Kept = true
 		speedKept(cs)
 		if at > 0 {
-			weightedKept(cs[0], cs[at])
+			weightedKept(&cs[0], &cs[at])
 		}
 		cs, pl = strictOnly(cs, pl, at)
 	case "new-turn":
@@ -1477,7 +1530,9 @@ func backFromStandIn(cs []candidate, order []Weighed, at int) bool {
 // that failed (restAfter), so a member ahead that failed this request is
 // resting by then. A member routing put first while the ones ahead of it
 // were ready and had room is no stand-in, whatever the order.
-func standsInFor(c candidate, cs []candidate, order []Weighed) bool {
+//
+// cs may be only those with a place (listedAt): nothing is asked of the rest.
+func standsInFor(c *candidate, cs []candidate, order []Weighed) bool {
 	if c.place <= 1 {
 		return false
 	}
@@ -1485,7 +1540,7 @@ func standsInFor(c candidate, cs []candidate, order []Weighed) bool {
 		if o.place <= 0 || o.place >= c.place {
 			continue
 		}
-		if _, resting := restingOf(o); resting {
+		if _, resting := o.resting(); resting {
 			return true
 		}
 		for _, w := range order {
@@ -1498,6 +1553,22 @@ func standsInFor(c candidate, cs []candidate, order []Weighed) bool {
 		}
 	}
 	return false
+}
+
+// listedAt is a copy of those of cs that have a place in their group's
+// list, for standsInFor to look at once the tries have moved cs about: nil,
+// and nothing copied, for a provider asked by its own name.
+func listedAt(cs []candidate) []candidate {
+	var out []candidate
+	for i := range cs {
+		if cs[i].place > 0 {
+			if out == nil {
+				out = make([]candidate, 0, len(cs)-i)
+			}
+			out = append(out, cs[i])
+		}
+	}
+	return out
 }
 
 // heldFor is how long after its last answer a conversation still counts as
@@ -1559,7 +1630,7 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, ready bool) ([]c
 	spent := map[string]string{}
 	if ready {
 		for _, c := range cs {
-			spent[c.who()+"/"+c.model] = c.who() + "/" + spendsOn(c)
+			spent[c.who()+"/"+c.model] = c.who() + "/" + spendsOn(&c)
 		}
 	}
 	seatOf := func(who, model, effort string) string {
@@ -1614,7 +1685,7 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, ready bool) ([]c
 // windows when the account counts the model apart (Opus's own week,
 // Antigravity's per-model quota), and the model itself for a free
 // OpenRouter model, rate limited on its own.
-func spendsOn(c candidate) string {
+func spendsOn(c *candidate) string {
 	if c.isOpenRouterFree() {
 		return c.model
 	}
@@ -1772,7 +1843,7 @@ func withSession(scope, key string, named bool, a *Affinity, own stick, had bool
 	var lead stick
 	found := false
 	for k, st := range sticks.m {
-		if k == key || !strings.HasSuffix(k, "|"+id) || strings.Contains(k, "|agent:") || now.Sub(st.at) > heldFor {
+		if k == key || !strings.HasSuffix(k, "|"+id) || strings.Contains(k, "|agent:") || isNestedStick(k) || now.Sub(st.at) > heldFor {
 			continue
 		}
 		if n := st.cacheRead + st.cacheWrite; n >= cacheWorth && n > size && (!found || n > lead.cacheRead+lead.cacheWrite) {
@@ -1784,7 +1855,7 @@ func withSession(scope, key string, named bool, a *Affinity, own stick, had bool
 	}
 	// of the model routing put first: in a group, another member on the
 	// lead's account is another model, which following never picks
-	i := slices.IndexFunc(cs, func(c candidate) bool {
+	i := indexOf(cs, func(c *candidate) bool {
 		return c.who() == lead.who && c.model == cs[0].model && c.effort == cs[0].effort
 	})
 	if i < 0 || i > 0 && !readyForNew(pl.order, i) {
@@ -1871,16 +1942,18 @@ func after(cs []candidate, pl planned, at int) ([]candidate, planned) {
 // the next turn stays to read it rather than moving as no-cache and
 // building it afresh elsewhere. A reply that reports no usage at all
 // (Input 0) counts as no cache, as it did.
-func answered(key string, c candidate, turn int, u Usage) {
-	answeredStanding(key, c, turn, u, false, false, time.Now())
+func answered(key string, c *candidate, turn int, u Usage) {
+	answeredStanding(key, c, turn, u, false, false, time.Now(), 0)
 }
 
 // answeredStanding is answered, with whether c stood in for a member
 // listed ahead of its own (standsInFor), whether the request was within a
 // turn (Affinity.Within), which a probe's mark lasts through, and when it
 // was asked: the turn's beginning (stick.placed), unless within one c has
-// answered already.
-func answeredStanding(key string, c candidate, turn int, u Usage, stoodIn, within bool, asked time.Time) {
+// answered already, and which compaction it goes on from (summedOf), 0 for
+// none: a side question that holds none of the conversation leaves what it
+// was as it was.
+func answeredStanding(key string, c *candidate, turn int, u Usage, stoodIn, within bool, asked time.Time, summed uint64) {
 	probed := probeLead(c)
 	cacheRead, cacheWrite := u.CacheRead, u.CacheWrite
 	if cacheRead == 0 && cacheWrite == 0 {
@@ -1889,7 +1962,14 @@ func answeredStanding(key string, c candidate, turn int, u Usage, stoodIn, withi
 	now := time.Now()
 	sticks.Lock()
 	var hour hourCache
-	if st, ok := sticks.m[key]; ok && st.who == c.who() && st.model == c.model {
+	st, had := sticks.m[key]
+	if summed == 0 {
+		summed = notSummed
+		if had {
+			summed = st.summed
+		}
+	}
+	if had && st.who == c.who() && st.model == c.model {
 		hour = st.hour // a cache is the account's, of the model
 		// a stand-in that answers the conversation on is a stand-in
 		// still: the member it stood in for, back and put behind it
@@ -1902,7 +1982,8 @@ func answeredStanding(key string, c candidate, turn int, u Usage, stoodIn, withi
 		}
 	}
 	hour = hour.after(u, now)
-	keepStick(key, stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, turn: turn, at: now, cacheRead: cacheRead, cacheWrite: cacheWrite, hour: hour, stoodIn: stoodIn, probed: probed, pin: pinOf(c.p), turnFor: max(now.Sub(asked), 0)}, now)
+	keepStick(key, stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, turn: turn, at: now, cacheRead: cacheRead, cacheWrite: cacheWrite, hour: hour, stoodIn: stoodIn, probed: probed, pin: pinOf(c.p), turnFor: max(now.Sub(asked), 0), summed: summed,
+		moved: had && (st.moved || !c.sameVendor(st.who, st.model)), mixed: had && st.mixed}, now)
 	delete(sticks.opening, key)
 	sticks.Unlock()
 	noteSticks()
@@ -1922,7 +2003,7 @@ func opened(key string) {
 	sticks.Unlock()
 }
 
-func unanswered(key string, c candidate) {
+func unanswered(key string, c *candidate) {
 	sticks.Lock()
 	st, ok := stickOf(key)
 	ok = ok && c.sameVendor(st.who, st.model)
@@ -2081,6 +2162,12 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
+	return withoutTheseSeals(body, r.seals)
+}
+
+// withoutTheseSeals takes the items sealed as in gone out of a Responses
+// request, as withoutRefused does.
+func withoutTheseSeals(body []byte, gone map[[sha256.Size]byte]bool) ([]byte, bool) {
 	var q map[string]json.RawMessage
 	if decodeJSONView(body, &q) != nil {
 		return nil, false
@@ -2093,7 +2180,7 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 	for _, it := range items {
 		var t sealedItem
 		if decodeJSONView(it, &t) == nil {
-			if t.Enc != "" && r.seals[sha256.Sum256([]byte(t.Enc))] {
+			if t.Enc != "" && gone[sha256.Sum256([]byte(t.Enc))] {
 				if sealedKinds[t.Type] {
 					changed = true
 					continue
@@ -2104,7 +2191,7 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 			}
 			if t.Type == "agent_message" {
 				if b, ok := withoutSealedAgentMessage(it, func(c string) bool {
-					return r.seals[sha256.Sum256([]byte(c))]
+					return gone[sha256.Sum256([]byte(c))]
 				}); ok {
 					it, changed = b, true
 				}
@@ -2191,8 +2278,10 @@ func othersSeals(who string, ss [][sha256.Size]byte) [][sha256.Size]byte {
 
 // attributeSeals notes, of a Responses request in the conversation key,
 // the seals not known yet as sealed by who answered the conversation
-// last, of cands: they came in its reply. Only a conversation more than
-// one key or account may answer is read for them.
+// last, of cands: they came in its reply. Of one that moved before
+// magpie started (stick.mixed), those before that reply may be another's,
+// and stay unknown. Only a conversation more than one key or account may
+// answer is read for them.
 func attributeSeals(key string, cands []candidate, body []byte) {
 	if len(cands) < 2 || !bodyHas(body, "encrypted_content") {
 		return
@@ -2203,14 +2292,50 @@ func attributeSeals(key string, cands []candidate, body []byte) {
 	if !ok {
 		return
 	}
-	i := slices.IndexFunc(cands, func(c candidate) bool { return c.who() == st.who && c.model == st.model })
+	i := indexOf(cands, func(c *candidate) bool { return c.who() == st.who && c.model == st.model })
 	if i < 0 {
-		i = slices.IndexFunc(cands, func(c candidate) bool { return c.who() == st.who })
+		i = indexOf(cands, func(c *candidate) bool { return c.who() == st.who })
 	}
 	if i < 0 {
 		return
 	}
+	if st.mixed {
+		body = lastReply(body)
+	}
 	noteSealed(cands[i].vendor(), seals(body))
+}
+
+// lastReply is a Responses request with no input but the reply it goes on
+// from: the items the model gave last, before what the agent answered them
+// with.
+func lastReply(body []byte) []byte {
+	given := func(it gjson.Result) bool {
+		switch kind := it.Get("type").String(); kind {
+		case "", "message":
+			return it.Get("role").String() == "assistant"
+		case "agent_message":
+			return false
+		default:
+			return !strings.HasSuffix(kind, "_output")
+		}
+	}
+	items := topGet(body, "input").Array()
+	end := len(items)
+	for end > 0 && !given(items[end-1]) {
+		end--
+	}
+	b := []byte(`{"input":[`)
+	start := end
+	for start > 0 && given(items[start-1]) {
+		start--
+	}
+	for i, it := range items[start:end] {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, it.Raw...)
+	}
+	return append(b, "]}"...)
 }
 
 // refuseOthers notes, when who refused sent in the conversation key as
@@ -2221,18 +2346,57 @@ func attributeSeals(key string, cands []candidate, body []byte) {
 // that was all withoutSeals takes out, so asking without every seal
 // would ask the same again.
 func refuseOthers(key, who string, sent []byte) (any, all bool) {
+	out := sealsOut(sent)
+	ss := othersSeals(who, out)
+	noteRefused(key, who, ss)
+	return len(ss) > 0, len(ss) > 0 && len(ss) == len(out)
+}
+
+// sealsOut are the seals withoutSeals would take out of sent.
+func sealsOut(sent []byte) [][sha256.Size]byte {
 	left, ok := withoutSeals(sent)
 	if !ok {
-		return false, false
+		return nil
 	}
 	kept := map[[sha256.Size]byte]bool{}
 	for _, h := range seals(left) {
 		kept[h] = true
 	}
-	out := slices.DeleteFunc(seals(sent), func(h [sha256.Size]byte) bool { return kept[h] })
-	ss := othersSeals(who, out)
-	noteRefused(key, who, ss)
-	return len(ss) > 0, len(ss) == len(out)
+	return slices.DeleteFunc(seals(sent), func(h [sha256.Size]byte) bool { return kept[h] })
+}
+
+// foreignSeals are the seals to leave out of sent, a request from a client
+// of from in the conversation key, when who turned it away without saying
+// why (unnamedRefusal): each that who isn't known to have sealed. There are
+// none unless the conversation is known to carry another's: one whose
+// sealer is known (sealedWho), or one of a conversation others answered
+// too before magpie started (stick.mixed).
+func foreignSeals(key, who string, from provider.Protocol, sent []byte) map[[sha256.Size]byte]bool {
+	ss := sealsOut
+	if from != provider.Responses {
+		ss = func(sent []byte) [][sha256.Size]byte { return carriedSeals(from, sent) }
+	}
+	out := map[[sha256.Size]byte]bool{}
+	for _, h := range othersSeals(who, ss(sent)) {
+		out[h] = true
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sticks.Lock()
+	st, ok := stickOf(key)
+	sticks.Unlock()
+	if ok && st.mixed {
+		return out
+	}
+	sealedWho.Lock()
+	defer sealedWho.Unlock()
+	for h := range out {
+		if _, known := sealedWho.m[h]; known {
+			return out
+		}
+	}
+	return nil
 }
 
 // withoutSeals takes out of a Responses request's input what is sealed,
@@ -2356,7 +2520,7 @@ type refusedLong struct {
 
 // noteOverflow remembers that c's model refused this conversation as too
 // long at size bytes.
-func noteOverflow(key string, c candidate, size int) {
+func noteOverflow(key string, c *candidate, size int) {
 	now := time.Now()
 	overflowLearned.Lock()
 	defer overflowLearned.Unlock()
@@ -2371,7 +2535,7 @@ func noteOverflow(key string, c candidate, size int) {
 // forgetOverflow drops what was remembered of c's model refusing this
 // conversation: it has just answered it, whatever its size — the bridge
 // that refused it a moment ago may take it now.
-func forgetOverflow(key string, c candidate) {
+func forgetOverflow(key string, c *candidate) {
 	overflowLearned.Lock()
 	defer overflowLearned.Unlock()
 	m := overflowLearned.m[key]
@@ -2461,7 +2625,7 @@ func withoutKinds(body []byte, kinds ...string) ([]byte, bool) {
 // conversation uncached, and within a turn may refuse the reasoning the
 // first sealed; a moment's wait costs far less. Strict needs none of it:
 // its one is the last left, asked again as the last one is.
-func keptAgain(aff *Affinity, c candidate, hw *holdWriter, asked bool) (time.Duration, bool) {
+func keptAgain(aff *Affinity, c *candidate, hw *holdWriter, asked bool) (time.Duration, bool) {
 	if asked || aff == nil || !aff.Kept || aff.Why == "strict" || c.rest != aff.Last || c.retryInPlaceOff() {
 		return 0, false
 	}
@@ -2478,7 +2642,7 @@ func keptAgain(aff *Affinity, c candidate, hw *holdWriter, asked bool) (time.Dur
 // while its lane is full (#9058). QueueWait still bounds that wait; a new
 // turn or a candidate reached after a failure gives way as before, but for
 // a conversation that goes on from a plain summary (stayCompacted).
-func staysWithin(aff *Affinity, c candidate) bool {
+func staysWithin(aff *Affinity, c *candidate) bool {
 	return aff != nil && aff.Kept && (aff.Within || aff.compacted) && c.rest == aff.Last
 }
 
@@ -2487,7 +2651,7 @@ func staysWithin(aff *Affinity, c candidate) bool {
 // (coldAfter, or kept for an hour: #2302). The "no-cache" and "cold"
 // cases of affine read the same.
 func cacheHolds(st stick, p provider.Provider) bool {
-	return st.cacheRead+st.cacheWrite >= cacheWorth && (time.Since(st.at) <= coldAfter(p) || st.hour.warm(time.Now()))
+	return st.cacheRead+st.cacheWrite >= cacheWorth && (time.Since(st.at) <= coldAfter(&p) || st.hour.warm(time.Now()))
 }
 
 // reroutedSince says whether the user changed what answers the group
@@ -2504,7 +2668,7 @@ func reroutedSince(scope string, st stick, cs []candidate) bool {
 	if st.placed().Before(provider.GroupRoutedAt(gid)) {
 		return true
 	}
-	i := st.among(cs, func(candidate) bool { return true })
+	i := st.among(cs, func(*candidate) bool { return true })
 	return i >= 0 && st.placed().Before(cs[i].rerouted)
 }
 

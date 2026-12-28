@@ -34,7 +34,7 @@ func cloudflareChat(api string) string { return api + "/accounts/{account_id}/ai
 // IsCloudflareAI reports whether p is Cloudflare Workers AI with a key
 // (rigentei on X), made from its preset. A provider the user added by the
 // same address keeps what they gave it.
-func (p Provider) IsCloudflareAI() bool {
+func (p *Provider) IsCloudflareAI() bool {
 	return p.Preset == CloudflarePreset && p.Account == nil && !p.IsPlugin()
 }
 
@@ -64,7 +64,7 @@ func (p *Provider) cloudflareSaved() {
 // decidesAlone reports whether p is Workers AI serving nothing but
 // decision models, as one saved before its chat models were offered does:
 // it is tested as it was then, on its key, with no question paid for.
-func (p Provider) decidesAlone() bool {
+func (p *Provider) decidesAlone() bool {
 	return p.IsCloudflareAI() && p.DecideVia() == ViaCloudflare &&
 		!slices.ContainsFunc(p.Exposed(), func(m catalog.Model) bool { return !p.OnlyDecides(m.ID) })
 }
@@ -80,7 +80,7 @@ func noAccountNamed(s string) bool {
 // the placeholder in its address: the account p's endpoints name, else the
 // one its token works in (cloudflareAccount). An address that names one is
 // left alone.
-func (p Provider) cloudflareAt(ctx context.Context, req *http.Request) error {
+func (p *Provider) cloudflareAt(ctx context.Context, req *http.Request) error {
 	before, after, ok := strings.Cut(req.URL.Path, "/accounts/")
 	if !ok {
 		return nil
@@ -129,7 +129,7 @@ type cloudflareRow struct {
 // decision models after them. Jev isn't in it (Cloudflare serves it from
 // TypeSafe) and is always there. A page that can't be read fails the list,
 // which leaves the one read before in place.
-func (p Provider) cloudflareModels(ctx context.Context) ([]catalog.Model, string, error) {
+func (p *Provider) cloudflareModels(ctx context.Context) ([]catalog.Model, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	api, acct := p.cloudflareBase()
@@ -176,7 +176,7 @@ func (p Provider) cloudflareModels(ctx context.Context) ([]catalog.Model, string
 
 // cloudflarePage asks one page of the list, and says how many models a
 // full page has.
-func (p Provider) cloudflarePage(ctx context.Context, u string) ([]cloudflareRow, int, error) {
+func (p *Provider) cloudflarePage(ctx context.Context, u string) ([]cloudflareRow, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, 0, err
@@ -217,8 +217,9 @@ func (p Provider) cloudflarePage(ctx context.Context, u string) ([]cloudflareRow
 
 // cloudflareModel is a listed model as magpie serves it, by the task
 // Cloudflare names on it: "Text Generation" is a chat model, and the
-// embedding tasks' are served on /v1/embeddings. A task whose models
-// magpie has no request for isn't offered. Cloudflare's own
+// embedding tasks' are served on /v1/embeddings, and a "Text-to-Image" one
+// draws when magpie knows its request (CloudflareDraws). A task whose
+// models magpie has no request for isn't offered. Cloudflare's own
 // decision models (Clef) are listed under Text Generation too, and answer
 // no conversation, as its Clairic (it takes fields out of a text) doesn't:
 // they are told by their names.
@@ -229,6 +230,12 @@ func cloudflareModel(r cloudflareRow) (catalog.Model, bool) {
 	case r.Task.Name == "Text Embeddings" || r.Task.Name == "Multimodal Embeddings":
 		// each takes OpenAI's embeddings request, the multimodal one too
 		m.Serves = catalog.ServesEmbedding
+	case r.Task.Name == "Text-to-Image":
+		takes := CloudflareDraws(r.Name)
+		if takes == "" {
+			return m, false
+		}
+		m.Draws, m.OutputModalities, m.Images = true, []string{"image"}, takes == CloudflareFlux2
 	case r.Task.Name != "Text Generation" || strings.HasPrefix(r.Name, "@cf/cloudflare/clairic"):
 		return m, false
 	case CloudflareClef(r.Name):
@@ -314,11 +321,14 @@ func cloudflarePrice(raw json.RawMessage) *catalog.Price {
 	if pr.CacheRead == 0 {
 		pr.CacheRead = pr.Input // no price for a cached token is no discount
 	}
+	if !pr.Within(catalog.PriceMost) {
+		return nil
+	}
 	return &pr
 }
 
 // cloudflareListPrice is what Workers AI's own list says own costs.
-func (p Provider) cloudflareListPrice(own string) (catalog.Price, bool) {
+func (p *Provider) cloudflareListPrice(own string) (catalog.Price, bool) {
 	if !p.IsCloudflareAI() {
 		return catalog.Price{}, false
 	}
@@ -355,6 +365,83 @@ var cloudflareShort = map[string]bool{
 
 // CloudflareShort reports whether p is Workers AI and cuts a reply of
 // model that names no limit after a few hundred tokens.
-func (p Provider) CloudflareShort(model string) bool {
+func (p *Provider) CloudflareShort(model string) bool {
 	return p.IsCloudflareAI() && cloudflareShort[model]
+}
+
+// How an image model of Workers AI is asked, each on its own page of
+// Cloudflare's docs; every one is asked at /ai/run/<model>, since Workers
+// AI has no images API.
+const (
+	// CloudflareFlux1 takes a JSON prompt and steps, and no size.
+	// https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/
+	CloudflareFlux1 = "flux-1"
+	// CloudflareFlux2 takes a multipart form, for a prompt alone too, and up
+	// to four images to draw from.
+	// https://developers.cloudflare.com/workers-ai/models/flux-2-dev/
+	CloudflareFlux2 = "flux-2"
+	// CloudflareLeonardo takes a JSON prompt, a width and a height.
+	// https://developers.cloudflare.com/workers-ai/models/lucid-origin/
+	// https://developers.cloudflare.com/workers-ai/models/phoenix-1.0/
+	CloudflareLeonardo = "leonardo"
+)
+
+// CloudflareDraws is how Workers AI's image model own, by its own id, is
+// asked; "" for one whose request magpie doesn't know, which isn't offered.
+func CloudflareDraws(own string) string {
+	switch {
+	case own == "@cf/black-forest-labs/flux-1-schnell":
+		return CloudflareFlux1
+	case cloudflareNamed(own, "@cf/black-forest-labs/flux-2-"):
+		return CloudflareFlux2
+	case own == "@cf/leonardo/lucid-origin", own == "@cf/leonardo/phoenix-1.0":
+		return CloudflareLeonardo
+	}
+	return ""
+}
+
+// cloudflareNamed reports whether model is prefix and a name after it, for a
+// model of a family magpie knows, newer than it. The model is part of the
+// address it is run at (…/ai/run/<model>: DrawsOnCloudflare,
+// DecideModelURL), and a caller types it: past the prefix it is letters,
+// digits, - . and _ alone. A / there would go on to another part of
+// Cloudflare's API (flux-2-x/../../…) with the provider's token, past the
+// models a gateway key is held to.
+func cloudflareNamed(model, prefix string) bool {
+	rest, ok := strings.CutPrefix(model, prefix)
+	return ok && rest != "" && !strings.ContainsFunc(rest, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_')
+	})
+}
+
+// DrawsOnCloudflare is how p, Workers AI, is asked to draw with model, and
+// the address that is asked at (its account put in by Sign); "" for any
+// other provider or model.
+func (p Provider) DrawsOnCloudflare(model string) (takes, url string) {
+	if !p.IsCloudflareAI() {
+		return "", ""
+	}
+	own := UpstreamName(p, model)
+	if takes = CloudflareDraws(own); takes == "" {
+		return "", ""
+	}
+	return takes, strings.TrimSuffix(strings.TrimRight(p.Base(Chat), "/"), "/v1") + "/run/" + own
+}
+
+// formBoundary parts the forms magpie writes itself for a test.
+const formBoundary = "magpie-form-boundary"
+
+// tinyCloudflare is the smallest drawing asked of a model that takes takes.
+func tinyCloudflare(takes string) string {
+	switch takes {
+	case CloudflareFlux1:
+		return `{"prompt":"a dot","steps":1}`
+	case CloudflareFlux2:
+		var b strings.Builder
+		for _, f := range [][2]string{{"prompt", "a dot"}, {"width", "256"}, {"height", "256"}} {
+			fmt.Fprintf(&b, "--%s\r\nContent-Disposition: form-data; name=%q\r\n\r\n%s\r\n", formBoundary, f[0], f[1])
+		}
+		return b.String() + "--" + formBoundary + "--\r\n"
+	}
+	return `{"prompt":"a dot","width":512,"height":512,"num_steps":1}`
 }

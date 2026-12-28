@@ -36,7 +36,7 @@ func TestHookFormatClaudePluginBundle(t *testing.T) {
 // hook when they say the same thing, whatever their text.
 type respacedFormat struct{}
 
-func (respacedFormat) Open(path string) (hookFile, error) {
+func (respacedFormat) Open(path string) (hooksFileRead, error) {
 	f, err := (jsonFormat{}).Open(path)
 	if err != nil {
 		return nil, err

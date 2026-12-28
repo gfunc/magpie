@@ -229,6 +229,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexDescriptions:       "fake/m1",
 		CodexPredictions:        "off",
 		CodexSuggestions:        "fake/m1",
+		CodexSmallModel:         "fake/m1",
 		CodexAutoReview:         "fake/m1",
 		CodexImages:             "session",
 		CodexSubagentModel:      "codex/gpt-6-astra",
@@ -336,6 +337,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.Tunnels = true                                // Network and sharing's Advanced › Answer tunnels on this computer, settings/tunnels
 	was.LocalKey = true                               // Network and sharing's Advanced › Require a key on this computer, settings/localkey
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	was.ClaudeReads = "asked"                         // Settings > Usage's Advanced › Claude allowance, settings/quota-reads
 	was.QuotaEvery = 15                               // Settings > Usage's Advanced › Background refresh, settings/quota-every
 	// Privacy's Advanced › how long and how much recorded gateway
 	// conversations are kept, each sent by its own row alone (wangdepan on X)
@@ -348,11 +350,12 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	// routes (plugins#1346); a theme save sends the browser's zone and
 	// changes neither time
 	was.ClockZones = map[string]string{settings.ClockBarkDaily: "Asia/Tokyo", settings.ClockCodexWarmOf("me@example.com"): "America/New_York"}
-	// and Telegram, Discord, Pushover, DingTalk and ServerChan theirs
+	// and Telegram, Discord, Pushover, DingTalk, ServerChan and ntfy theirs
 	// (settings/alert-channels)
 	was.TelegramToken, was.TelegramChat, was.DiscordWebhook = "1:kept", "12345", "https://discord.com/api/webhooks/1/kept"
 	was.PushoverToken, was.PushoverUser = "aKeptPushoverTokenForTests0001", "uKeptPushoverUserKeyForTest001"
 	was.DingTalkWebhook, was.DingTalkSecret, was.ServerChanKey = "https://oapi.dingtalk.com/robot/send?access_token=kept", "SECkept", "SCT1TkeptSendKey"
+	was.NtfyServer, was.NtfyTopic, was.NtfyToken = "https://ntfy.example.com", "keptNtfyTopic", "tk_keptNtfyToken"
 	was.TelegramAPI = "https://tg.example.com/bot-api"
 	// and the update webhook a container calls, its own (settings/update-hook)
 	was.UpdateHook, was.UpdateHookToken = "http://watchtower:8080/v1/update?key=kept", "kept-watchtower-token"

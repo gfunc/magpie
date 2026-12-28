@@ -80,7 +80,7 @@ type groupsJSON struct {
 	Published *groupshare.Mine `json:"published,omitempty"`
 	// Links: the groups the user shared on usemagpie.ai, by id here; From:
 	// those imported from one there, the shared group's id and version
-	Links map[string]groupshare.Mine `json:"links"`
+	Links map[string]linkJSON        `json:"links"`
 	From  map[string]groupshare.From `json:"from"`
 	// Accounts: by provider id, the accounts and keys a group may be held
 	// to (Group.Accounts), as a gateway key's list has them (#905): each
@@ -140,6 +140,12 @@ type skippableJSON struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Icon string `json:"icon,omitempty"` // the provider's logo, for its row and chip
+}
+
+// linkJSON is a shared group, and what its share sheet opens with.
+type linkJSON struct {
+	groupshare.Mine
+	Opens groupshare.Meta `json:"opens"`
 }
 
 type groupJSON struct {
@@ -393,13 +399,13 @@ func shownRefs(s settings.Settings, rs []modelRef) {
 		return
 	}
 	for i := range rs {
-		rs[i].Name = provider.ShownName(s, rs[i].ID, rs[i].Name)
+		rs[i].Name = provider.ShownName(&s, rs[i].ID, rs[i].Name)
 	}
 }
 
 // servedRef is a served model as the Routing page lists it
 func servedRef(e provider.Entry, s settings.Settings) modelRef {
-	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
+	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(&s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 }
 
 type poolJSON struct {
@@ -408,6 +414,7 @@ type poolJSON struct {
 	Icon     string   `json:"icon,omitempty"`
 	Kind     string   `json:"kind"` // "account" or "key"
 	Who      []string `json:"who"`
+	Own      []bool   `json:"own,omitempty"` // which of Who the user named: no account to hide
 	Routing  string   `json:"routing"`
 	Affinity string   `json:"affinity"`
 	Sink     bool     `json:"sink,omitempty"` // provider.Provider.Sink
@@ -455,6 +462,17 @@ func onOf(p provider.Provider) (kind string, who []string) {
 	return "key", who
 }
 
+// ownOn is which of onOf's accounts go by a name the user gave: that is
+// theirs to read, where an account's own name is one "Hide accounts" hides
+// (noteAccounts in app.js, #2462).
+func ownOn(p provider.Provider) []bool {
+	own := []bool{p.AccountName(p.Account.User) != ""}
+	for _, q := range p.AlsoOn() {
+		own = append(own, p.AccountName(q.Account.User) != "")
+	}
+	return own
+}
+
 // keyPools is a provider's keys by the protocol they're made for, as the
 // gateway routes over them: keys made for different protocols are not one
 // pool (gateway.perKeyOf).
@@ -462,7 +480,7 @@ func keyPools(p provider.Provider) []poolJSON {
 	var out []poolJSON
 	at := map[provider.Protocol]int{}
 	for _, k := range p.KeysOn() {
-		if len(p.WithKey(k).Speaks()) == 0 {
+		if on := p.WithKey(k); len(on.Speaks()) == 0 {
 			continue // made for a protocol this provider has no endpoint for
 		}
 		i, ok := at[k.Protocol]
@@ -529,7 +547,8 @@ func groupsState() groupsJSON {
 		Clock: clockJSON{Zone: provider.LocalZone(), Offset: offset}}
 	out.JSRoutings = middleware.Routings()
 	out.Names = provider.NamesListed("")
-	out.Links, out.From = groupshare.Shared(), groupshare.Sources()
+	out.Links, out.From = map[string]linkJSON{}, groupshare.Sources()
+	links := groupshare.Shared()
 	def := settings.Load()
 	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience, Redact: def.RedactNewGroups}
 	for i := range out.Templates {
@@ -834,6 +853,9 @@ func groupsState() groupsJSON {
 			i := slices.IndexFunc(gj.Info, func(m memberJSON) bool { return m.ID == gj.Picked })
 			gj.Ready = i >= 0 && gj.Info[i].Ready
 		}
+		if m, ok := links[g.ID]; ok {
+			out.Links[g.ID] = linkJSON{m, m.Opens(g)}
+		}
 		out.Groups = append(out.Groups, gj)
 	}
 	out.Skip = provider.AutoGroupSkip()
@@ -856,7 +878,7 @@ func groupsState() groupsJSON {
 			continue
 		}
 		if kind, who := onOf(p); kind == "account" && len(who) > 1 {
-			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Shown(), Icon: p.Icon, Kind: kind, Who: who, Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
+			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Shown(), Icon: p.Icon, Kind: kind, Who: who, Own: ownOn(p), Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
 			continue
 		}
 		pools := keyPools(p)
@@ -892,7 +914,10 @@ func groupRoutes(mux *http.ServeMux) {
 			// save: the group was pinned (Group.First) after the order it
 			// is saved with was made, in its open editor
 			PinnedSince bool `json:"pinnedSince"`
-			On          bool `json:"on"` // found: magpie finds groups on its own; ofone: of one provider too; pin: held at the top
+			// save: the version of its share the group was at as its
+			// editor opened (groupshare.Behind)
+			SharedAt int  `json:"sharedAt"`
+			On       bool `json:"on"` // found: magpie finds groups on its own; ofone: of one provider too; pin: held at the top
 			// skip: the providers kept out of found groups
 			// (provider.SetAutoGroupSkip)
 			Skip []string `json:"skip"`
@@ -909,10 +934,9 @@ func groupRoutes(mux *http.ServeMux) {
 			// Replace: the text's id, when it is a group of the user's,
 			// replaces that group (provider.ImportGroupOver)
 			Replace bool `json:"replace"`
-			// restore: the version of the group's history it goes back to
-			// (provider.RestoreGroup)
-			Version int `json:"version"`
-			// sharing on usemagpie.ai (groups_share.go)
+			// sharing on usemagpie.ai (groups_share.go), and Version, which
+			// restore reads too: a field of that name here would leave the
+			// sharing actions' own at 0
 			groupShareBody
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -972,12 +996,11 @@ func groupRoutes(mux *http.ServeMux) {
 				_, err = agent.RenameGroup(body.From, to)
 			}
 		case "delete":
+			// the agents on it are moved, and said (#11568)
 			if len(body.IDs) > 0 {
-				// the last found group going turns found groups off, which
-				// moves an agent set to one to its model
-				moved, err = agent.Reseat(func() error { return provider.DeleteGroups(body.IDs) })
+				moved, err = agent.DeleteGroups(body.IDs)
 			} else {
-				err = provider.DeleteGroup(in.ID)
+				moved, err = agent.DeleteGroup(in.ID)
 			}
 		case "show":
 			err = provider.ShowGroup(in.ID)
@@ -1023,6 +1046,9 @@ func groupRoutes(mux *http.ServeMux) {
 		default:
 			http.NotFound(rw, r)
 			return
+		}
+		if err == nil && r.PathValue("action") == "save" {
+			err = groupshare.Behind(strings.ToLower(strings.TrimSpace(body.Group.ID)), body.SharedAt)
 		}
 		if err != nil {
 			fail(rw, err)

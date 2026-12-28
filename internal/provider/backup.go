@@ -108,7 +108,7 @@ func RestoreGroups(gs []Group) error {
 // from another computer: one not among them goes, one that came without
 // keys keeps the keys it has here, and an access key or balance token it
 // came without is kept too (KeepSecrets). Which account an agent is kept
-// signed in to (KeepLogin, KeepLoginAs, SwitchOnly, AutoSwitch, Isolated), whether its app is
+// signed in to (KeepLogin, KeepLoginAs, SwitchOnly, AutoSwitch, SwitchNext, Isolated), whether its app is
 // restarted to follow (RestartApp), and whether a Remote magpie that is
 // this magpie is used anyway (KeepSelf), is this computer's own:
 // one person signs in to a personal account at home and a work account at
@@ -143,13 +143,14 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 		// computer's copy of its id, and one another computer keeps (one
 		// on its loopback, from a magpie that still sent it) is not here
 		// to be taken in
-		if p.OnThisDevice() || here[p.ID].OnThisDevice() {
+		if h := here[p.ID]; p.OnThisDevice() || h.OnThisDevice() {
 			continue
 		}
 		if h, ok := here[p.ID]; ok {
 			p = KeepSecrets(p, h, p.Key == "" && len(p.Keys) == 0)
 			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.RestartApp = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.RestartApp
 			p.KeepSelf, p.AutoSwitch, p.AutoSwitchSet = h.KeepSelf, h.AutoSwitch, h.AutoSwitchSet
+			p.SwitchNext = h.SwitchNext
 			p.PiAutoSwitch, p.PiPool = h.PiAutoSwitch, slices.Clone(h.PiPool)
 			p.CodexContinue = h.CodexContinue
 			p.Isolated = h.Isolated
@@ -161,7 +162,7 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 			p.Isolated = false // the other computer's Claude Code, not this one's
 			p.KeepSelf = false // kept on the other computer, of a magpie that isn't this one
 			// automatic switching is turned on here only by a word given here
-			p.AutoSwitch, p.AutoSwitchSet = false, false
+			p.AutoSwitch, p.AutoSwitchSet, p.SwitchNext = false, false, ""
 			p.PiAutoSwitch, p.PiPool = false, nil
 			p.CodexContinue = ""
 
@@ -204,12 +205,22 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 	if err := store(f); err != nil {
 		return err
 	}
-	// the groups the other computer doesn't have are gone here too
+	// the groups the other computer doesn't have are gone here too, but
+	// one new here that went by the id before is that group, renamed there
 	var gone []string
 	for _, g := range before {
-		if !g.Hidden && !slices.ContainsFunc(f.Groups, func(n Group) bool { return n.ID == g.ID && !n.Hidden }) {
-			gone = append(gone, g.ID)
+		if g.Hidden || slices.ContainsFunc(f.Groups, func(n Group) bool { return n.ID == g.ID && !n.Hidden }) {
+			continue
 		}
+		i := slices.IndexFunc(f.Groups, func(n Group) bool {
+			_, had := hereGroups[n.ID]
+			return !n.Hidden && !had && slices.Contains(n.Former, g.ID)
+		})
+		if i < 0 {
+			gone = append(gone, g.ID)
+			continue
+		}
+		groupRenamed(g.ID, f.Groups[i].ID)
 	}
 	groupsGone(gone)
 	return nil

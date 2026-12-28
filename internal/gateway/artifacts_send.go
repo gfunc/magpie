@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/artifact"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
@@ -230,6 +231,7 @@ var sends = struct {
 
 // a run this process has no more reads as failed (artifact's atwork.go)
 func init() {
+	artifact.LANContained = InContainer
 	artifact.RunHere = func(id, tid string) bool {
 		if visitorRunOn(id, tid) {
 			return true
@@ -478,6 +480,7 @@ func endWhenGone(ctx context.Context, end func(), gone func() bool) <-chan struc
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
+		defer contained("the look whether a run's page is gone")
 		t := time.NewTicker(goneLook)
 		defer t.Stop()
 		for {
@@ -673,7 +676,7 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 		// no project's, and has its claude.exe: a bare claude asked for
 		// there by cmd.exe or a child of the run is the app's
 		// (czr on Discord).
-		dir = filepath.Join(artifact.Dir(), ".runs", a.ID)
+		dir = artifact.RunsDir(a.ID)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", err
 		}
@@ -701,7 +704,7 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 		}
 		return res.Result, nil
 	case "codex":
-		last, err := os.CreateTemp("", "magpie-send-*.txt")
+		last, err := appdir.CreateTemp("", "magpie-send-*.txt")
 		if err != nil {
 			return "", err
 		}
@@ -838,7 +841,7 @@ func sendAgy(ctx context.Context, dir, prompt, bin, sid string) (string, error) 
 		}
 	}
 	perm["allow"], settings["permissions"] = allow, perm
-	f, err := os.CreateTemp("", "magpie-send-agy-*.json")
+	f, err := appdir.CreateTemp("", "magpie-send-agy-*.json")
 	if err != nil {
 		return "", err
 	}

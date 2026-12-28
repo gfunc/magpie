@@ -299,7 +299,7 @@ func OwnFast(p Provider, model string) bool {
 // AddedByAddress reports whether the user added the provider by its
 // address: no preset, no account, no plugin. The tier an agent asks for
 // goes to it as it was asked (the gateway's OwnTier).
-func (p Provider) AddedByAddress() bool {
+func (p *Provider) AddedByAddress() bool {
 	return p.ID != "" && p.Preset == "" && p.Account == nil && !p.IsPlugin()
 }
 
@@ -368,7 +368,7 @@ func cleanFast(entries []Entry, g *Group) error {
 	var out []string
 	for _, f := range g.Fast {
 		f = key(f)
-		if !slices.Contains(members, f) || slices.Contains(out, f) {
+		if !slices.Contains(members, f) && !g.away(entries, f) || slices.Contains(out, f) {
 			continue // taken out of the group
 		}
 		model, _ := memberEffortIn(entries, f)
@@ -393,7 +393,7 @@ func cleanFast(entries []Entry, g *Group) error {
 	var std []string
 	for _, m := range g.Standard {
 		m = key(m)
-		if model, _ := memberEffortIn(entries, m); IsGroupRef(model) || !slices.Contains(members, m) || slices.Contains(out, m) || slices.Contains(std, m) {
+		if model, _ := memberEffortIn(entries, m); IsGroupRef(model) || !slices.Contains(members, m) && !g.away(entries, m) || slices.Contains(out, m) || slices.Contains(std, m) {
 			continue
 		}
 		std = append(std, m)
@@ -486,6 +486,11 @@ func (g *Group) RenameMember(from, to string) {
 	for i, o := range g.Off {
 		if o == from {
 			g.Off[i] = to
+		}
+	}
+	for i, o := range g.RuleOnly {
+		if o == from {
+			g.RuleOnly[i] = to
 		}
 	}
 	g.renameWeights(func(m string) string {

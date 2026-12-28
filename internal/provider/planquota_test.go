@@ -116,7 +116,7 @@ func TestCommandCodeQuotaShowsWindows(t *testing.T) {
 	if err := json.Unmarshal([]byte(cmdCreditsReply), &c); err != nil {
 		t.Fatal(err)
 	}
-	q := cmdQuotaOf(SubscriptionQuota{}, c, nil)
+	q := cmdQuotaOf(SubscriptionQuota{}, c, nil, nil)
 	if q.Balance != "" || q.Plan != "GOAT" || len(q.Windows) != 3 {
 		t.Fatalf("%+v", q)
 	}
@@ -130,19 +130,19 @@ func TestCommandCodeQuotaShowsWindows(t *testing.T) {
 	// Max's credits are dollars: the CLI's pool, the month and the bought
 	var maxPlan cmdCredits
 	_ = json.Unmarshal([]byte(strings.Replace(cmdCreditsReply, "individual-goat-monthly", "individual-max-monthly", 1)), &maxPlan)
-	if q := cmdQuotaOf(SubscriptionQuota{}, maxPlan, nil); q.Plan != "Max" || len(q.Windows) != 3 || q.Windows[2].Display != "$108.80 / $155.00" {
+	if q := cmdQuotaOf(SubscriptionQuota{}, maxPlan, nil, nil); q.Plan != "Max" || len(q.Windows) != 3 || q.Windows[2].Display != "$108.80 / $155.00" {
 		t.Errorf("max: %+v", q)
 	}
 	// Provider is pay as you go: its $15 carries no credits, so no month
 	var provider cmdCredits
 	_ = json.Unmarshal([]byte(strings.Replace(cmdCreditsReply, "individual-goat-monthly", "individual-provider", 1)), &provider)
-	if q := cmdQuotaOf(SubscriptionQuota{}, provider, nil); q.Plan != "Provider" || len(q.Windows) != 2 {
+	if q := cmdQuotaOf(SubscriptionQuota{}, provider, nil, nil); q.Plan != "Provider" || len(q.Windows) != 2 {
 		t.Errorf("provider: %+v", q)
 	}
 	// no plan and no windows: what is left is all there is to show
 	var none cmdCredits
 	_ = json.Unmarshal([]byte(`{"credits":{"purchasedCredits":"20","freeCredits":1}}`), &none)
-	if q := cmdQuotaOf(SubscriptionQuota{}, none, nil); q.Balance != "$21.00" || len(q.Windows) != 0 {
+	if q := cmdQuotaOf(SubscriptionQuota{}, none, nil, nil); q.Balance != "$21.00" || len(q.Windows) != 0 {
 		t.Errorf("no plan: %+v", q)
 	}
 }
@@ -782,6 +782,10 @@ func TestReadKimiCodeBooster(t *testing.T) {
 		ws[1].Name != "Month" || math.Abs(ws[1].Used-98.85) > 1e-9 || ws[1].Credits ||
 		ws[2].Name != "Extra usage" || ws[2].Balance == nil || *ws[2].Balance != 0 || ws[2].Unit != "CNY" || !ws[2].Aside {
 		t.Fatalf("%+v", ws)
+	}
+	// money has no share of a window to draw in Left over time
+	if p, drawn := pointOf(ws[2], time.Now(), time.Now()); drawn {
+		t.Fatalf("the wallet is drawn at %v%% left", p.Left)
 	}
 
 	left := strings.Replace(string(body), `"amount": "17500000000",`, `"amount": "17500000000", "amountLeft": "5000000000",`, 1)

@@ -86,7 +86,7 @@ func mustBlock(t *testing.T, e json.RawMessage) string {
 // at drop's indices out, add's in. drop's indices are into the list each
 // event has in this read, so the lists are taken from the same file and
 // handed over with them, as the sync does.
-func kimiWrite(t *testing.T, f hookFile, path string, drop map[string][]int, add map[string][]json.RawMessage) error {
+func kimiWrite(t *testing.T, f hooksFileRead, path string, drop map[string][]int, add map[string][]json.RawMessage) error {
 	t.Helper()
 	_, lists, err := f.Lists([]string{"PreToolUse", "PostToolUse", "Stop", "SessionStart", "UserPromptSubmit"})
 	if err != nil {

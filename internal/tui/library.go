@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/proc"
 )
@@ -30,6 +31,7 @@ type libRow struct {
 	on    []string // the agents that get it (or have it, when found)
 	own   bool     // a server the agent's app puts in itself: nothing to bring in
 	bad   int      // agents it couldn't be given to
+	path  string   // a same-skill's folder, which its check goes by
 	// kept: a skill whose own folder removing it moves to the backups (D
 	// deletes it instead); not one linked from a folder of the user's,
 	// nor one going back to the agents it was brought in from
@@ -103,7 +105,7 @@ func (m *model) reloadLibrary() {
 	// an agent's own by a library skill's name, which isn't one to bring
 	// in, still the agent's (629911dw on X)
 	for _, f := range v.SameNameSkills {
-		m.lib = append(m.lib, libRow{kind: "same-skill", name: f.Name, about: f.Description, on: f.Agents})
+		m.lib = append(m.lib, libRow{kind: "same-skill", name: f.Name, about: f.Description, on: f.Agents, path: f.Path})
 	}
 	if rv := library.ReadRTK(); rv.Path != "" || len(rv.Agents) > 0 {
 		r := libRow{kind: "rtk", name: "RTK"}
@@ -198,6 +200,8 @@ func (m model) updateLibrary(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.flash += "; " + tr("d takes it out of every agent that has it")
 			}
 		}
+	case "c":
+		return m, reportCmd(r)
 	case "e":
 		switch r.kind {
 		case "instructions":
@@ -550,6 +554,10 @@ func (m *model) openProbe(p *library.Probe) {
 			// another skill from elsewhere has its name
 			note = trf("adds as %s", c.As) + " · " + note
 		}
+		if n := c.Scan.Warns(); n > 0 {
+			// this list is what its install goes by (library.UnseenError)
+			note = trf("the check warns of %d in its files", n) + " · " + note
+		}
 		v := c.Path
 		if v == "" {
 			v = "."
@@ -600,7 +608,7 @@ func editInstructions() tea.Cmd {
 	if err != nil {
 		return func() tea.Msg { return flashMsg{text: err.Error()} }
 	}
-	f, err := os.CreateTemp("", "magpie-instructions-*.md")
+	f, err := appdir.CreateTemp("", "magpie-instructions-*.md")
 	if err != nil {
 		return func() tea.Msg { return flashMsg{text: err.Error()} }
 	}
@@ -716,6 +724,9 @@ func (m model) viewLibrary() string {
 		line := pad + marker + name + "  " + on
 		if r.bad > 0 {
 			line += "  " + sBad.Render(fmt.Sprintf("! %d", r.bad))
+		}
+		if w := m.warning(r); w != "" {
+			line += "  " + sWarn.Render(w)
 		}
 		if r.about != "" {
 			if room := m.w - lipgloss.Width(line) - 4; room > 8 {

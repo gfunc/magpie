@@ -265,6 +265,9 @@ var rules = append([]rule{
 	// A client sometimes prints its client secret after the token, with a
 	// colon.
 	{kind: "TOKEN", re: lazyre.New(`ao[ar]A{4}[A-Za-z0-9_-]{40,}(?::[A-Za-z0-9+/=]{20,})?`), markers: []string{"aoaAAAA", "aorAAAA"}, bound: tokenCh},
+	// the management token of a share on usemagpie.ai, as magpie hands it
+	// out (groupshare.Token): whoever has it can change or stop the share
+	{kind: "TOKEN", re: lazyre.New(`mgs_[a-z2-7]{12}_[A-Za-z0-9_-]{20,}`), markers: []string{"mgs_"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`xox[abposr]-[0-9A-Za-z-]{10,}`), markers: []string{"xox"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:sk|rk)_live_[0-9A-Za-z]{20,}`), markers: []string{"_live_"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:AKIA|ASIA)[0-9A-Z]{16}`), markers: []string{"AKIA", "ASIA"}, bound: alnum},
@@ -336,7 +339,7 @@ var rules = append([]rule{
 	// Unlike password = in a config, nothing in code is called 密码, so
 	// any value of four or more is taken, digits only too (CyberCaius on
 	// Discord); a sentence's closing stop is no part of it.
-	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, field: true},
+	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, at: passwordAt, field: true},
 	// a key, a secret or a token after its name the same way: 密钥为 …,
 	// 令牌是 …, 金鑰： … . A key of digits only is taken after 为, 是, ：
 	// or = when it has six or more and counts nothing, so 密钥为12231241
@@ -542,6 +545,9 @@ func keyValue(v string) bool {
 // time.
 func keyAt(s string, a, b int) bool {
 	v := s[a:b]
+	if namedFile(s, a, b) {
+		return false // 令牌v2.json
+	}
 	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) || charClassValue(v) {
 		// where a key is kept: 私钥 ~/.ssh/id_ed25519, a release's
 		// version: token 是 0.15.0-rc1, a moment: 令牌是
@@ -724,6 +730,63 @@ func notASlug(v string) bool {
 	return false
 }
 
+// headerCredential says cred, the one word of a header's value (after its
+// scheme's), is a credential: eight characters or more, with a digit or a
+// sign in it. A sentence in Chinese or Japanese has no spaces and so is one
+// word too, and none of its characters is an English letter: a translation
+// file's "authorization": "此任务未获授权或已暂停…" went as {{SECRET_…}}
+// whole (DeepStock, #11458). So where there are characters of such a script,
+// what is asked is whether a credential stands among them: at the start, with
+// a note after it (8f2k…（测试环境）), or a run anywhere that is long enough
+// to be one, or that mixes its letters and digits as only a made-up one does.
+func headerCredential(cred string) bool {
+	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
+	wide := func(r rune) bool { return r >= utf8.RuneSelf }
+	if strings.IndexFunc(cred, wide) < 0 {
+		// a word alone is prose's: a credential has a digit or a sign in it
+		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+	}
+	// “8f2k…”: a quotation mark is no word of a sentence
+	cred = strings.TrimLeftFunc(cred, func(r rune) bool { return wide(r) && !unicode.IsLetter(r) })
+	if n := strings.IndexFunc(cred, wide); n < 0 || n >= 8 {
+		run, next := cred, rune(0)
+		if n >= 0 {
+			run = cred[:n]
+			next, _ = utf8.DecodeRuneInString(cred[n:])
+		}
+		// OAuth2.0授权已过期 is a sentence that begins with a name
+		if !unicode.IsLetter(next) && !headerVariable(run) && strings.IndexFunc(run, notLetter) >= 0 {
+			return true
+		}
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(cred, wide), func(run string) bool {
+		if len(run) < 8 || !notAVariable(run) || strings.Contains(run, "://") {
+			return false
+		}
+		return len(run) >= 16 && keyValue(run) && strings.ContainsAny(run, digits) || letterDigitTurns(run) >= 3
+	})
+}
+
+// letterDigitTurns is how often v goes from a letter to a digit or back:
+// 8 in 8f2k9xk2m1q7, one or two in a name (OAuth2.0, SHA256withRSA).
+func letterDigitTurns(v string) (n int) {
+	kind := func(c byte) int {
+		switch {
+		case c >= '0' && c <= '9':
+			return 1
+		case c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+			return 2
+		}
+		return 0
+	}
+	for i := 1; i < len(v); i++ {
+		if a, b := kind(v[i-1]), kind(v[i]); a != b && a != 0 && b != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // headerValue says the rest of an Authorization or Cookie line is a
 // header's value, not prose that begins with the word ("Authorization:
 // the user must sign in first"): a credential, after a scheme word or
@@ -740,20 +803,31 @@ func headerValue(v string) bool {
 	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
 	f := strings.Fields(v)
 	if len(f) == 1 || len(f) == 2 && strings.IndexFunc(f[0], notLetter) < 0 {
-		// a word alone is prose's: a credential has a digit or a sign in it
-		cred := f[len(f)-1]
-		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+		if headerCredential(f[len(f)-1]) {
+			return true
+		}
+		if len(f) == 2 || strings.IndexFunc(v, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			return false
+		}
+		// a cookie whose value is in such a script: name=张三
 	}
+	// a pair named in such a script is no cookie's alone, but beside one that
+	// is (sessionid=…; 用户=张三) it takes nothing from it: the line is a
+	// cookie's, with the session in it
+	cookie := false
 	for _, kv := range strings.Split(v, ";") {
 		if kv = strings.TrimSpace(kv); kv == "" {
 			continue
 		}
 		name, _, ok := strings.Cut(kv, "=")
-		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+		if !ok || name == "" || strings.IndexFunc(name, func(r rune) bool { return r <= ' ' }) >= 0 {
 			return false
 		}
+		if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			cookie = true
+		}
 	}
-	return strings.Contains(v, "=")
+	return cookie
 }
 
 // notAPlainKey turns away the upper-case name before the value at s[:a]
@@ -1423,6 +1497,25 @@ func Mask(s string, o Options) (string, int) {
 // user name its made-up name, an IP address its public-ip- name), which
 // isn't kept for Restore or as a value seen before (known.go).
 func Preview(s string, o Options) string {
+	out, _ := mask(s, withModel(o, []string{s}), o.previewPut(), false)
+	return out
+}
+
+// PreviewEach is Preview of each of ts, the model asked about them all at
+// once. seen is told of what is found in each.
+func PreviewEach(ts []string, o Options, seen func(i int, h Hit)) []string {
+	o = withModel(o, ts)
+	put := o.previewPut()
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		o.Seen = func(h Hit) { seen(i, h) }
+		out[i], _ = mask(t, o, put, false)
+	}
+	return out
+}
+
+// previewPut names a value as Preview does.
+func (o Options) previewPut() func(kind, v string) string {
 	put := tag
 	if o.Shape {
 		put = func(kind, v string) string {
@@ -1445,8 +1538,7 @@ func Preview(s string, o Options) string {
 		}
 		return tagOrShape(kind, v)
 	}
-	out, _ := mask(s, withModel(o, []string{s}), put, false)
-	return out
+	return put
 }
 
 // mask swaps what o covers in s for what put makes of each value.

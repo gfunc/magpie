@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/routes"
@@ -78,6 +79,10 @@ func fresh(t *testing.T) {
 	t.Setenv("USERPROFILE", home) // Windows finds the home there
 	t.Setenv("XDG_CONFIG_HOME", testenv.TempDir(t))
 	t.Setenv("XDG_CACHE_HOME", testenv.TempDir(t))
+	// a plugin host a request started goes before the folders do: one still
+	// loading wrote Bun's cache into them as they were removed ("directory
+	// not empty", left in it: bun/@t@/….pile)
+	t.Cleanup(plugin.Settle)
 	// a test that goes on 5s after its gateway masked something has its own
 	// save of redact-sent come due as its folder is removed (#11315)
 	t.Cleanup(func() { redact.SetSentPath("") })
@@ -177,12 +182,15 @@ func describedAll(d time.Duration) bool {
 
 // forgetRouting clears what routing keeps for the gateway's life — each
 // provider's turn, each candidate's failures, tokens and media requests,
-// each weighted round — so a test run again (-count) starts where it did
-// the first time rather than a turn on, or with a failure already counted.
+// each weighted round, how fast each answered lately — so a test run again
+// (-count) starts where it did the first time rather than a turn on, or with
+// a failure already counted, and a group routed Speed first doesn't go by
+// what another test measured under the same ids (#11608).
 func forgetRouting() {
 	routed.Lock()
 	routed.used, routed.calls, routed.failures, routed.slow, routed.overloads, routed.answered = map[string]tokenUse{}, map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]slowRun{}, map[string]time.Time{}
 	routed.Unlock()
+	forgetSpeeds()
 	routes.Forget()
 }
 

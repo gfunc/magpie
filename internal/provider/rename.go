@@ -168,6 +168,9 @@ func mapModelRefs(f *file, to func(string) string, memberOnly bool) {
 		for k, m := range g.Off {
 			g.Off[k] = to(m)
 		}
+		for k, m := range g.RuleOnly {
+			g.RuleOnly[k] = to(m)
+		}
 		g.renameWeights(to)
 		g.Caps = renamedWeights(g.Caps, to)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, to)
@@ -326,6 +329,10 @@ func (r Renames) Same(o Renames) bool {
 		at(r.sites) == at(o.sites) && at(r.gone) == at(o.gone) && at(r.into) == at(o.into) &&
 		at(r.merged) == at(o.merged)
 }
+
+// Equal is whether o names every id as r does. With no providers.json each
+// read makes renames of its own, so they are never the Same.
+func (r Renames) Equal(o Renames) bool { return r.Same(o) || reflect.DeepEqual(r, o) }
 
 type gaveTo struct {
 	Until time.Time `json:"until"`

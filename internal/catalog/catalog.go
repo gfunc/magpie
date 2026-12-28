@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,11 +52,25 @@ type Model struct {
 	// APIs, when the vendor says, are the APIs the model is served on
 	// ("chat", "responses", "anthropic"); empty is not known.
 	APIs []string `json:",omitempty"`
+	// Types, on a model of a relay's list, are which of OpenAI's two APIs
+	// its supported_endpoint_types names ("chat", "responses"), kept only
+	// where it names Responses (openAITypes). Unlike APIs it bars the model
+	// from none: a relay writes each channel's defaults there, and serves
+	// a Claude it lists as "anthropic" on Chat all the same. It says where
+	// a model may be asked besides (Provider.AskResponsesAtChatBase).
+	Types []string `json:",omitempty"`
 	// Prefers, on a model of another magpie's list, is the API that magpie
 	// asks it on best (magpie_prefers): "responses" for a GPT its OpenAI
 	// key or ChatGPT sign-in is best asked on there, or a routing group
 	// whose members are; "" when it didn't say.
 	Prefers string `json:",omitempty"`
+	// ChatPDF, on a model of another magpie's list, is whether that magpie
+	// safely accepts inline PDFs as Chat Completions file parts for this
+	// model (magpie_chat_pdf): true for a PDF-capable Chat plugin, a model
+	// whose backend speaks a non-Chat API, a further remote-magpie hop that
+	// says the same, or a routing group containing one; false for a regular
+	// third-party Chat upstream (#934).
+	ChatPDF bool `json:",omitempty"`
 	// Interactions, on a model of a Copilot account's list, is set when
 	// the list names it on Google's Interactions API ("/interactions" in
 	// its supported_endpoints), where the gateway asks an Interactions
@@ -536,8 +549,8 @@ type mdProvider struct {
 	Env  []string `json:"env"`
 	// API is the base URL models.dev says the provider serves its models
 	// at (AMD's https://developer.amd.com.cn/radeon/api/v1)
-	API    string             `json:"api"`
-	Models map[string]mdModel `json:"models"`
+	API    string    `json:"api"`
+	Models *modelSet `json:"models"`
 }
 
 type mdModel struct {
@@ -656,9 +669,12 @@ func (p mdProvider) levels(m mdModel, providerID string) []string {
 	// asked (~6 GB in 48 minutes of a user's magpie, #1956)
 	var kinID, kinDate string
 	var kin []string
-	for id := range p.Models {
-		x := p.Models[id]
-		if x.Family != m.Family || !x.Thinks || x.ID == m.ID {
+	for i := range p.Models.len() {
+		if p.Models.familyAt(i) != m.Family {
+			continue
+		}
+		x := p.Models.at(i)
+		if !x.Thinks || x.ID == m.ID {
 			continue
 		}
 		if m.ReleaseDate != "" && x.ReleaseDate > m.ReleaseDate {
@@ -723,51 +739,19 @@ var modelsDevURL = "https://models.dev/api.json" // a var for tests
 // all of it.
 type loadedCatalog struct {
 	mdev map[string]mdProvider
-	// images are the models, by bare id, most of the providers serving
-	// them say take images (a few mislabel a text model)
-	images map[string]bool
-	// mute are the models, by bare id, most of the providers serving them
-	// say take no text or give none, as a speech, transcription or image
-	// model does (Chats)
-	mute map[string]bool
-	// inputs are what the models take, by bare id, as most of the
-	// providers serving them list it: Gemini's audio, video and pdf beside
-	// text and images, with the audio and video its maker's lab file lists
-	// (labMedia)
-	inputs map[string][]string
-	// windows are the models' context windows, by bare id, as most of the
-	// providers serving them give it
-	windows map[string]int
-	// outputs are the most tokens their replies may hold, likewise
-	outputs map[string]int
+	// at is where in facts is what is known of a model, by bare id: one a
+	// provider or a lab lists, or an entry names (modelFacts)
+	at    map[string]int32
+	facts []modelFacts
+	// t are what the models and the facts have in common
+	t *tables
 	// wholes are the context windows, prompt and reply together, that
 	// models.dev gives beside an input limit below them, by bare id and
 	// that input limit: gpt-6.2-sol's 1050000 beside its 922000 (WholeOf)
 	wholes map[string]map[int]int
-	// efforts are the models' reasoning levels, by bare id, as most of the
-	// providers that give any for them give them
-	efforts map[string][]string
-	// thinks are the models, by bare id, most of the providers serving
-	// them say reason, levels or not
-	thinks map[string]bool
-	// names are the models' names, by bare id, as most of the providers
-	// serving them give it
-	names map[string]string
-	// dates are the models' release dates (YYYY-MM-DD), by bare id, as
-	// most of the providers serving them give it (ReleasedOf)
-	dates map[string]string
-	// listed are the bare ids of every model models.dev lists, whatever it
-	// says of them: an id listed is never taken for another (renamed)
-	listed map[string]bool
 	// labs are the models models.dev lists under their lab alone
 	// (models.json), by bare id: none of its providers lists them
 	labs map[string]mdModel
-	// canonical are the bare ids of every model models.dev says an entry is
-	// (canonical_model_id, #1520): DeepSeek's deepseek-flash is
-	// deepseek/deepseek-v4.1-flash, the id WorkBuddy and the relays serve it
-	// under, which no catalog lists by it. One is a model as a listed one
-	// is, so it is never taken for another either (renamed)
-	canonical map[string]bool
 	// normal is the spelling, of the bare ids models.dev knows (listed,
 	// canonical or a lab's), that a model's SameModel name is looked up
 	// by when no spelling matches as given: kimi-k3.1-pro for Volcengine
@@ -872,6 +856,8 @@ func readCatalog() *loadedCatalog {
 		c.count(readLabs(d), held)
 		break
 	}
+	c.t = held.models.t
+	c.t.clip()
 	return c
 }
 
@@ -986,14 +972,14 @@ func Stale() bool {
 // client leaves such a model out of its lists (models-dev.ts, status !==
 // "deprecated").
 func Deprecated(providerID, modelID string) bool {
-	m, ok := load().mdev[providerID].Models[modelID]
+	m, ok := load().mdev[providerID].Models.get(modelID)
 	return ok && m.Status == "deprecated"
 }
 
 // PriceOf is the list price of a models.dev provider's model, if known.
 func PriceOf(providerID, modelID string) (Price, bool) {
 	if p, ok := load().mdev[providerID]; ok {
-		if m, ok := p.Models[modelID]; ok && m.Cost != nil {
+		if m, ok := p.Models.get(modelID); ok && m.Cost != nil {
 			return *m.Cost, true
 		}
 	}
@@ -1022,7 +1008,7 @@ func TierPrice(std Price, model, tier string, at time.Time) (Price, bool) {
 	}
 	all := load().mdev
 	for _, maker := range []string{"openai", "anthropic"} {
-		m, ok := all[maker].Models[model]
+		m, ok := all[maker].Models.get(model)
 		if !ok || m.Cost == nil || !m.Cost.Same(std) {
 			continue
 		}
@@ -1182,7 +1168,7 @@ func (c *loadedCatalog) pricedBy(providers []string, id string) (Price, bool) {
 func (c *loadedCatalog) findPrice(providers []string, id string) (Price, bool) {
 	all := c.mdev
 	for _, pid := range providers {
-		if m, ok := all[pid].Models[id]; ok && m.Cost != nil {
+		if m, ok := all[pid].Models.get(id); ok && m.Cost != nil {
 			return *m.Cost, true
 		}
 	}
@@ -1193,7 +1179,7 @@ func (c *loadedCatalog) findPrice(providers []string, id string) (Price, bool) {
 	for _, want := range []string{b, cutAt(b, '('), cutAt(b, ':')} {
 		for _, pid := range providers {
 			if key, ok := c.priceIndexOf(pid).bare[want]; ok {
-				return *all[pid].Models[key].Cost, true
+				return *all[pid].Models.one(key).Cost, true
 			}
 		}
 	}
@@ -1204,7 +1190,7 @@ func (c *loadedCatalog) findPrice(providers []string, id string) (Price, bool) {
 	want := dashed(b)
 	for _, pid := range providers {
 		if key, ok := c.priceIndexOf(pid).dashed[want]; ok {
-			return *all[pid].Models[key].Cost, true
+			return *all[pid].Models.one(key).Cost, true
 		}
 	}
 	// and by what models.dev says an entry is (canonical_model_id): DeepSeek
@@ -1274,7 +1260,7 @@ func (c *loadedCatalog) priceIndexOf(pid string) *priceIndex {
 			(*by)[k] = nil
 		}
 	}
-	for key, m := range c.mdev[pid].Models {
+	for key, m := range c.mdev[pid].Models.all() {
 		if m.Cost == nil {
 			continue
 		}
@@ -1375,7 +1361,7 @@ func (c *loadedCatalog) madeByOf(b string) *madeBy {
 			}
 		}
 		for pid, p := range c.mdev {
-			for key, m := range p.Models {
+			for key, m := range p.Models.all() {
 				maker, _, ok := strings.Cut(m.Canonical, "/")
 				if !ok || !ownAPI(pid, maker) || m.Cost == nil || m.Cost.Same(Price{}) {
 					continue
@@ -1490,7 +1476,7 @@ func dashed(id string) string { return strings.ReplaceAll(id, ".", "-") }
 // models go through.
 func APIOf(providerID, modelID string) string {
 	if p, ok := load().mdev[providerID]; ok {
-		if m, ok := p.Models[modelID]; ok && m.Provider != nil {
+		if m, ok := p.Models.get(modelID); ok && m.Provider != nil {
 			switch m.Provider.NPM {
 			case "@ai-sdk/openai":
 				return "responses"
@@ -1554,7 +1540,7 @@ func provider(all map[string]mdProvider, id string) []Model {
 		return nil
 	}
 	var out []Model
-	for _, m := range p.Models {
+	for _, m := range p.Models.all() {
 		if !textModel(m) {
 			continue
 		}
@@ -2007,7 +1993,7 @@ func idLike(name string) bool {
 // A model it lists under another spelling alone (normalFor) counts.
 func Knows(id string) bool {
 	c := load()
-	if c.contextAs(id, true) > 0 {
+	if c.contextOf(id) > 0 {
 		return true
 	}
 	if e, _ := lookup(c, id, c.efforts); len(e) > 0 {
@@ -2024,7 +2010,7 @@ func Knows(id string) bool {
 // rule kept for some models by name reaches them on a relay that renames
 // them.
 func IsOneOf(id string, ids map[string]bool) bool {
-	_, ok := lookup(load(), id, ids)
+	_, ok := lookup(load(), id, inMap(ids))
 	return ok
 }
 
@@ -2035,31 +2021,21 @@ func IsOneOf(id string, ids map[string]bool) bool {
 // so reaches a model newer than any list: provider.OffersUltra's every GPT
 // Sol, Astra and Terra.
 func IsOneLike(id string, like func(bare string) bool) bool {
-	_, ok := lookupBy(load(), bareID(id), func(b string) (bool, bool) { return true, like(b) }, true, true)
+	_, ok := lookupBy(load(), bareID(id), func(b string) (bool, bool) { return true, like(b) }, true)
 	return ok
-}
-
-// KnowsAsWritten is Knows without another spelling (normalFor): the
-// usage report sends a model's id only when models.dev knows it as
-// written, so an id a user typed that only folds into a known one
-// ("Kimi K3.1 Pro 261024") is not sent.
-func KnowsAsWritten(id string) bool {
-	c := load()
-	if c.contextAs(id, false) > 0 {
-		return true
-	}
-	if e, _ := lookupAs(c, id, c.efforts, false); len(e) > 0 {
-		return true
-	}
-	v, _ := lookupAs(c, id, c.thinks, false)
-	return v
 }
 
 // Lists reports whether models.dev lists a model by this very id (its
 // last part, any case), not one found by another spelling: claude-opus-5.5
 // only when that is how one of its providers spells it.
 func Lists(id string) bool {
-	return load().listed[bareID(id)]
+	return load().isListed(bareID(id))
+}
+
+// ListsWhole is Lists by the whole id: a listed name with a path before it
+// isn't listed, for the path can be the user's own.
+func ListsWhole(id string) bool {
+	return !strings.Contains(id, "/") && Lists(id)
 }
 
 // SeesImages reports whether models.dev says a model of this id takes
@@ -2107,13 +2083,13 @@ func InputsOf(id string) []string {
 // not the vendor's word made good. A model no provider lists kinds for
 // is left as it is, with no list to add to; one only its lab lists has
 // the lab's list already (load).
-func labMedia(inputs map[string][]string, labFile map[string]mdModel) {
+func (c *loadedCatalog) labMedia(labFile map[string]mdModel, held *shared) {
 	for id, x := range labFile {
-		b := bareID(id)
-		have, ok := inputs[b]
-		if !ok {
+		i, ok := c.at[bareID(id)]
+		if !ok || c.facts[i].inputs == 0 {
 			continue
 		}
+		have := held.models.t.lists[c.facts[i].inputs]
 		lab := Kinds(x.Modalities.Input)
 		var add []string
 		for _, k := range []string{"audio", "video"} {
@@ -2122,7 +2098,7 @@ func labMedia(inputs map[string][]string, labFile map[string]mdModel) {
 			}
 		}
 		if len(add) > 0 {
-			inputs[b] = kindOrder(append(slices.Clone(have), add...))
+			c.facts[i].inputs = held.models.list(held.list(kindOrder(append(slices.Clone(have), add...))))
 		}
 	}
 }
@@ -2160,7 +2136,7 @@ func kindOrder(ks []string) []string {
 // Last, a model it lists under another spelling (normalFor): Volcengine
 // Ark's kimi-k3-1-pro-261024 has kimi-k3.1-pro's window. A window the
 // vendor's own list gives is read before this, by the caller, and stays.
-func ContextOf(id string) int { return load().contextAs(id, true) }
+func ContextOf(id string) int { return load().contextOf(id) }
 
 // WholeOf is the context window, prompt and reply together, that
 // models.dev gives model id beside an input limit of window: 1050000 for
@@ -2178,7 +2154,7 @@ func WholeOf(id string, window int) int {
 }
 
 func (c *loadedCatalog) wholeIn(b string, window int, spellings bool) int {
-	if w, ok := found(b, c.wholes); ok {
+	if w, ok := found(b, inMap(c.wholes)); ok {
 		return w[window]
 	}
 	if !spellings {
@@ -2198,22 +2174,17 @@ func (c *loadedCatalog) wholeIn(b string, window int, spellings bool) int {
 	return 0
 }
 
-// contextAs is ContextOf, with another spelling (normalFor), the model
-// the user said it is the same as (UserSame) and a tag in brackets taken
-// off (untagged) only when spellings is true.
-func (c *loadedCatalog) contextAs(id string, spellings bool) int {
-	return c.contextIn(bareID(id), spellings, spellings)
-}
+func (c *loadedCatalog) contextOf(id string) int { return c.contextIn(bareID(id), true) }
 
-// contextIn is contextAs for a bare id, the user's word (UserSame) heard
+// contextIn is contextOf for a bare id, the user's word (UserSame) heard
 // only with user: the model it names is looked up as any other, but not
 // sent to the user's word again.
-func (c *loadedCatalog) contextIn(b string, spellings, user bool) int {
+func (c *loadedCatalog) contextIn(b string, user bool) int {
 	if w, ok := found(b, c.windows); ok {
 		return w
 	}
 	if s, ok := userSame(b, user); ok {
-		if w := c.contextIn(s, true, false); w > 0 {
+		if w := c.contextIn(s, false); w > 0 {
 			return w
 		}
 	}
@@ -2225,17 +2196,12 @@ func (c *loadedCatalog) contextIn(b string, spellings, user bool) int {
 			return w
 		}
 	}
-	// the other spellings only when asked: each is a SameModel copy of
-	// b, and every model of every list is looked up on each poll
-	if !spellings {
-		return 0
-	}
 	if n, ok := c.normalFor(b); ok {
 		w, _ := found(n, c.windows)
 		return w
 	}
 	if t, ok := untagged(b); ok {
-		return c.contextIn(t, true, user)
+		return c.contextIn(t, user)
 	}
 	return c.geminiKinWindow(b)
 }
@@ -2262,7 +2228,8 @@ func (c *loadedCatalog) geminiKinWindow(b string) int {
 	}
 	prefix := "gemini-" + rest[:i+1]
 	w := 0
-	for id, n := range c.windows {
+	for id, i := range c.at {
+		n := c.facts[i].window
 		if !strings.HasPrefix(id, prefix) || n <= 0 {
 			continue
 		}
@@ -2300,21 +2267,8 @@ func EffortsOf(id string) []string {
 // looked up the same way, so a model the catalog knows has all of them
 // or none. c is the catalog the id's other spellings are looked for in, the
 // table's own.
-func lookup[T any](c *loadedCatalog, id string, table map[string]T) (T, bool) {
-	return lookupAs(c, id, table, true)
-}
-
-// lookupAs is lookup, with another spelling (normalFor), the model the
-// user said it is the same as (UserSame) and a tag in brackets taken off
-// (untagged) only when spellings is true.
-func lookupAs[T any](c *loadedCatalog, id string, table map[string]T, spellings bool) (T, bool) {
-	return lookupIn(c, bareID(id), table, spellings, spellings)
-}
-
-// lookupIn is lookupAs for a bare id, the user's word heard only with
-// user, as contextIn.
-func lookupIn[T any](c *loadedCatalog, b string, table map[string]T, spellings, user bool) (T, bool) {
-	return lookupBy(c, b, inMap(table), spellings, user)
+func lookup[T any](c *loadedCatalog, id string, table func(string) (T, bool)) (T, bool) {
+	return lookupBy(c, bareID(id), table, true)
 }
 
 // inMap is a table's lookup of a bare id as it is written, for foundBy.
@@ -2325,14 +2279,15 @@ func inMap[T any](table map[string]T) func(string) (T, bool) {
 	}
 }
 
-// lookupBy is lookupIn for a table read through get, which may be a rule
-// rather than a map (IsOneLike).
-func lookupBy[T any](c *loadedCatalog, b string, get func(string) (T, bool), spellings, user bool) (T, bool) {
+// lookupBy is lookup for a bare id and a table read through get, which may
+// be a rule rather than a map (IsOneLike), the user's word heard only with
+// user, as contextIn.
+func lookupBy[T any](c *loadedCatalog, b string, get func(string) (T, bool), user bool) (T, bool) {
 	if v, ok := foundBy(b, get); ok {
 		return v, true
 	}
 	if s, ok := userSame(b, user); ok {
-		if v, ok := lookupBy(c, s, get, true, false); ok {
+		if v, ok := lookupBy(c, s, get, false); ok {
 			return v, true
 		}
 	}
@@ -2341,15 +2296,11 @@ func lookupBy[T any](c *loadedCatalog, b string, get func(string) (T, bool), spe
 			return v, true
 		}
 	}
-	if !spellings {
-		var zero T
-		return zero, false
-	}
 	if n, ok := c.normalFor(b); ok {
 		return foundBy(n, get)
 	}
 	if t, ok := untagged(b); ok {
-		return lookupBy(c, t, get, true, user)
+		return lookupBy(c, t, get, user)
 	}
 	var zero T
 	return zero, false
@@ -2442,8 +2393,8 @@ func (c *loadedCatalog) normalFor(b string) (string, bool) {
 // found is what table holds for a bare id: by the id itself, a Bedrock
 // profile's without its geography, "gpt-5.4(high)" (CLIProxyAPI's level in
 // the id) as gpt-5.4, or "glm-5:free" (":batch", ":thinking") as glm-5.
-func found[T any](b string, table map[string]T) (T, bool) {
-	return foundBy(b, inMap(table))
+func found[T any](b string, table func(string) (T, bool)) (T, bool) {
+	return foundBy(b, table)
 }
 
 // foundBy is found for a table read through get.
@@ -2511,7 +2462,7 @@ func (c *loadedCatalog) renamed(b string) (string, int, bool) { return c.renamed
 // with channels: the name a model is shown by keeps a channel's word, so
 // a relay's nyro-gpt-5.5 and its gpt-5.5 still read apart.
 func (c *loadedCatalog) renamedBy(b string, channels bool) (string, int, bool) {
-	if _, ok := found(b, c.listed); ok || c.canonical[b] {
+	if _, ok := found(b, c.listed); ok || c.canonical(b) {
 		return "", 0, false
 	}
 	r, w := unmarked(b)
@@ -2547,7 +2498,7 @@ func (c *loadedCatalog) knownModel(b string) bool {
 	if _, ok := found(b, c.listed); ok {
 		return true
 	}
-	return c.canonical[b]
+	return c.canonical(b)
 }
 
 // unmarked is a bare id without a window mark at its end ("[1m]",
@@ -2681,7 +2632,7 @@ func listedBy(providers []string, id string, providerOverrides bool) ([]string, 
 	for _, want := range []string{b, cutAt(b, '('), cutAt(b, ':')} {
 		for _, pid := range providers {
 			for _, key := range c.levelIndexOf(pid).bare[want] {
-				if e, ok := pick(pid, all[pid].Models[key]); ok {
+				if e, ok := pick(pid, all[pid].Models.one(key)); ok {
 					return e, true
 				}
 			}
@@ -2697,7 +2648,7 @@ func listedBy(providers []string, id string, providerOverrides bool) ([]string, 
 	}
 	for _, pid := range providers {
 		for _, key := range c.levelIndexOf(pid).same[n] {
-			if e, ok := pick(pid, all[pid].Models[key]); ok {
+			if e, ok := pick(pid, all[pid].Models.one(key)); ok {
 				return e, true
 			}
 		}
@@ -2732,12 +2683,12 @@ func (c *loadedCatalog) levelIndexOf(pid string) *levelIndex {
 	}
 	all := c.mdev
 	x := &levelIndex{bare: map[string][]string{}, same: map[string][]string{}, kin: map[string][]string{}}
-	for _, key := range slices.Sorted(maps.Keys(all[pid].Models)) {
+	for key, m := range all[pid].Models.all() {
 		b := bareID(key)
 		x.bare[b] = append(x.bare[b], key)
 		n := SameModel(b)
 		x.same[n] = append(x.same[n], key)
-		if m := all[pid].Models[key]; (m.Thinks || len(m.efforts("")) > 0) && !m.budgeted() {
+		if (m.Thinks || len(m.efforts("")) > 0) && !m.budgeted() {
 			if s, ok := versionless(b); ok {
 				x.kin[s] = append(x.kin[s], key)
 			}
@@ -2787,7 +2738,7 @@ func KinEfforts(providers []string, id string) ([]string, bool) {
 	)
 	for _, pid := range providers {
 		for _, key := range c.levelIndexOf(pid).kin[shape] {
-			m := all[pid].Models[key]
+			m := all[pid].Models.one(key)
 			// the newest; of two the same day, the first provider's, then
 			// the greater id, whatever order the map gives
 			if !found || m.ReleaseDate > newest || m.ReleaseDate == newest && pid == from && key > name {
@@ -3011,6 +2962,10 @@ func FilmsID(id string) bool {
 	return strings.Contains(bareID(id), "sora")
 }
 
+// NamesVideo is namesVideo for a caller choosing a model to talk to: one
+// whose name says video is asked last.
+func NamesVideo(id string) bool { return namesVideo(id) }
+
 // namesVideo is whether a model's id has the word video, t2v or i2v in
 // it: no image model, whatever else the id says. grok-imagine-video says
 // "imagine", which DrawsID and ImagesAPI read as an image model, so a Grok
@@ -3117,6 +3072,13 @@ func WrongEndpoint(status int, body []byte) bool {
 		// /v1/responses（OpenAI Responses API）。")
 		"不支持 /v1/chat/completions 接口",
 		"改用 /v1/responses",
+		// the same said the other way round, by a relay asked on Messages
+		// (or Responses) for a model it serves on Chat alone (ccodes.dev's
+		// 403, 12-27: "当前模型在这个分组不支持 /v1/messages；请改用
+		// /v1/chat/completions"). A group that lacks the model on every
+		// API is told model_not_in_group there, which names no endpoint.
+		"改用 /v1/chat/completions",
+		"endpoint_not_supported",
 		// a relay's refusal of a model on the API it was asked on, in
 		// WandAPI's word for that API, "入口协议" (the entry protocol):
 		// "模型 gpt-6.1-sol 不支持当前入口协议" and, for gpt-6.1-terra,
@@ -3130,7 +3092,35 @@ func WrongEndpoint(status int, body []byte) bool {
 			return true
 		}
 	}
-	return APIRefused(status, body)
+	return toolsConflict.MatchString(msg) || APIRefused(status, body)
+}
+
+// toolsConflict is OpenAI's newer refusal of function tools with reasoning
+// on Chat Completions, which names Responses only as the place to look:
+// "On this model, function tools conflict with the requested
+// 'reasoning_effort' in Chat Completions. To disable reasoning in Chat, set
+// 'reasoning_effort' to 'none'. For reasoning across tool turns, check
+// whether /v1/responses supports your model and settings." A request that
+// asks no effort is told "the default 'reasoning_effort'" (skygunner on
+// #2670).
+var toolsConflict = lazyre.New(`(?i)tools conflict with the (?:requested|default)\W+reasoning_effort\W+in chat completions`)
+
+// ToolsConflict is whether body is that refusal: the model takes the
+// request's tools on Responses, or on Chat with reasoning off.
+func ToolsConflict(body []byte) bool { return toolsConflict.MatchString(string(Words(body))) }
+
+// NoRoute is a relay's word that the channel it gave a request to serves
+// not the API asked, whatever the model: New API's own adaptors, whose list
+// of a model's endpoint types is that of all its channels together, answer
+// "not implemented" (Bedrock's and Gemini's, asked on Responses) or "codex
+// channel: /v1/chat/completions endpoint not supported" (its Codex one,
+// asked on Chat), as a 500 as often as a 400.
+func NoRoute(status int, body []byte) bool {
+	if status < 400 {
+		return false
+	}
+	msg := strings.ToLower(string(Words(body)))
+	return strings.Contains(msg, "not implemented") || strings.Contains(msg, "endpoint not supported")
 }
 
 // APIRefused is a refusal of the API itself, whatever the model: sub2api
@@ -3227,7 +3217,7 @@ func Drawers(id string) []Model {
 		return nil
 	}
 	var out []Model
-	for _, m := range p.Models {
+	for _, m := range p.Models.all() {
 		if !draws(m) {
 			continue
 		}

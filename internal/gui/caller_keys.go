@@ -217,11 +217,11 @@ func callerKeyRoutes(mux *http.ServeMux) {
 			groupsEnd++
 		}
 		// the models a routing group listing alone keeps out of the lists,
-		// each after its provider's: a key not given the group is listed
+		// or their provider leaves to their groups (HideGrouped), each after its provider's: a key not given the group is listed
 		// those it may use (the gateway's keyListed), so the picker offers
 		// them to pick one at a time too (luckymanjc on Discord: Codex
 		// offered GPT-6-Luna alone)
-		for _, s := range provider.GroupStandIns() {
+		for _, s := range provider.GroupStandIns("") {
 			e := s.Entry
 			id := e.Provider.ID + "/" + e.Model
 			if slices.ContainsFunc(out, func(m keyModelJSON) bool { return strings.EqualFold(m.ID, id) }) {
@@ -362,7 +362,7 @@ func callerKeyRoutes(mux *http.ServeMux) {
 		// Model IDs as names on (#8645)
 		if set := settings.Shared(); set.IDNames {
 			for i := range out {
-				out[i].Name = provider.ShownName(set, out[i].ID, out[i].Name)
+				out[i].Name = provider.ShownName(&set, out[i].ID, out[i].Name)
 			}
 		}
 		// ?key=<id>: the models that key may give a name of its own (its

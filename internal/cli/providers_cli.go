@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -31,6 +30,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/stats"
 	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 var amber = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#F2B544"})
@@ -235,7 +235,10 @@ const providerUsage = `usage:
                                           how many times a failed request is asked again, at which status
                                           codes (429, 500-599), and which go to the agent at once; default:
                                           as in Settings (#10287)
-  magpie provider listed <id> yes|no      no: its models serve only through routing groups, not in the list
+  magpie provider listed <id> [yes|no|ungrouped]
+                                          no: its models serve only through routing groups, not in the list;
+                                          ungrouped: one leaves an agent's list only while a routing group in
+                                          that list has it (default: yes; without a value, how it is now)
   magpie provider this-device <id> yes|no
                                           yes: kept on this computer; sync neither sends it out nor lets
                                           another computer's copy replace or remove it
@@ -390,7 +393,7 @@ func keyColumn(p provider.Provider) string {
 }
 
 // signedOut is Provider.SignedOut, for a test to stand in for.
-var signedOut = provider.Provider.SignedOut
+var signedOut = func(p provider.Provider) bool { return p.SignedOut() }
 
 // providers: `magpie providers`
 func providers() error {
@@ -933,22 +936,32 @@ func providerCmd(args []string) error {
 		return retriesCmd(rest)
 	case "listed":
 		// no: the provider's models leave the list agents see and serve
-		// only through the routing groups they are in
-		if len(rest) != 2 || (rest[1] != "yes" && rest[1] != "no") {
-			return fmt.Errorf("magpie provider listed <id> yes|no")
+		// only through the routing groups they are in; ungrouped: only those
+		// in a group the list has do (#2105)
+		if len(rest) != 1 && (len(rest) != 2 || !slices.Contains([]string{"yes", "no", "ungrouped"}, rest[1])) {
+			return fmt.Errorf("magpie provider listed <id> yes|no|ungrouped")
 		}
 		p, err := provider.Find(rest[0])
 		if err != nil {
 			return err
 		}
-		p.Unlisted = rest[1] == "no"
-		if err := provider.Save(*p); err != nil {
-			return err
+		if len(rest) == 2 {
+			p.Unlisted, p.HideGrouped = rest[1] == "no", rest[1] == "ungrouped"
+			if err := provider.Save(*p); err != nil {
+				return err
+			}
 		}
-		if p.Unlisted {
-			fmt.Println(green.Render("✓"), p.Name, muted.Render("serves only through routing groups"))
+		said := "its models are listed"
+		switch {
+		case p.Unlisted:
+			said = "serves only through routing groups"
+		case p.HideGrouped:
+			said = "its models are listed, but for those a listed routing group has"
+		}
+		if len(rest) == 1 {
+			fmt.Println(p.Name, "·", said)
 		} else {
-			fmt.Println(green.Render("✓"), p.Name, muted.Render("its models are listed"))
+			fmt.Println(green.Render("✓"), p.Name, muted.Render(said))
 		}
 		return nil
 	case "this-device":
@@ -2531,9 +2544,8 @@ func serve() error {
 	if exe := follow.restartTo(); exe != "" {
 		// the plugin hosts end, waited for, first, as magpie web's
 		// reexec does (#3285)
-		plugin.EndHosts()
 		log.Printf("magpie serve: restarting into %s", exe)
-		return serveReexec(exe, os.Args[1:], os.Environ())
+		return serveRestart(exe, os.Args[1:], os.Environ(), plugin.EndHosts)
 	}
 	return err
 }

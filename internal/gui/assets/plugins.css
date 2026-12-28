@@ -128,6 +128,12 @@ body #view-plugins.pm-hold { scroll-padding-top: calc(var(--pm-pt, 0px) + var(--
 .pm-pop b { font-weight: calc(500 + var(--ui-shift, 0)); color: var(--fg); }
 .pm-pop:hover { background: var(--pill); }
 .pm-pop:active { transform: scale(.97); }
+/* Installed's Check for updates, beside Origin and drawn as it is */
+.pm-check { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: none; box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-size: 12px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--fg); cursor: pointer; white-space: nowrap; transition: background .14s ease, color .14s ease; }
+.pm-check:not([aria-disabled="true"]):hover { background: var(--pill); }
+.pm-check:not([aria-disabled="true"]):active { transform: scale(.97); }
+.pm-check[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.pm-check .spin { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
 .pm-sechead .pm-n { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .pm-sechead .grow { flex: 1; }
 .pm-more { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 11.5px; color: var(--accent); cursor: pointer; }
@@ -234,8 +240,6 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 .pm-clash .dot { display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--faint); vertical-align: middle; }
 .pm-row .sub.pm-clash.warn { color: var(--amber); }
 .pm-clash.warn .dot { background: currentColor; }
-.pm-foot .pm-check { display: inline-flex; align-items: center; gap: 5px; }
-.pm-foot .pm-check .spin { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
 /* what a plugin is reads as the line's other facts do (stars, version):
    its glyph and its word, no fill of its own */
 .pm-chip.kind { gap: 4px; flex: none; padding: 0; background: none; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); }
@@ -315,6 +319,7 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 @keyframes pm-arrive { from { opacity: 0; transform: translateY(4px); } }
 
 :is(#view-plugins, .pm-detail) .pm-note { margin: 0; padding: 4px 2px; font-size: 12px; color: var(--muted); }
+:is(#view-plugins, .pm-detail).pm-own .pm-note { padding-inline: 0; }
 :is(#view-plugins, .pm-detail) .pm-note.bad { color: var(--red); }
 :is(#view-plugins, .pm-detail) .pm-note.warn { display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--amber-soft); color: var(--fg); line-height: 1.5; }
 :is(#view-plugins, .pm-detail) .pm-note.warn svg { flex: none; margin-top: 2px; color: var(--amber); }
@@ -327,10 +332,18 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
    of the list it is back in its place, above the registry line. The strip
    is the box's ::before, which a sticky box paints over its own border, so
    the dashed border is drawn by its ::after. The strip takes the pointer, so
-   a press on it never reaches a card hidden under it */
-.pm-manual { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; flex-wrap: wrap; --bleed-l: 12px; }
+   a press on it never reaches a card hidden under it. It is over the strip
+   of kinds too (.pm-bar, z-index 3 when held): with Partners and Featured
+   first, the kinds' own place can be the foot of the window (惜萱 on
+   Discord: 底部会被重叠). In its place (.rest, pluginglide.js) nothing is
+   under it, and the strip paints nothing: over a picture it is a piece of
+   the picture fixed to the window, and Chrome drew the piece of where the
+   box had stood, after a long kind gave way to one of two cards (chen on
+   Discord) */
+.pm-manual { position: sticky; bottom: 0; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; flex-wrap: wrap; --bleed-l: 12px; }
 body.window .pm-manual { --bleed-l: 16px; }
 .pm-manual::before { content: ""; position: absolute; z-index: -1; top: -11px; bottom: -13px; left: calc(-1 * var(--bleed-l)); right: calc(var(--bar, 0px) - 12px); background: var(--ground); }
+.pm-manual.rest::before { background: none; }
 .pm-manual::after { content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit; border: 1px dashed var(--line); }
 /* a card reached with Tab stops above the box, not under it */
 #view-plugins { scroll-padding-bottom: 76px; }
@@ -521,13 +534,19 @@ body.window .pm-manual { --bleed-l: 16px; }
    strip at the top of Discover split evenly among them, however many
    there are (yetone: 这里的样式有点丑; design A), each its logo, its name
    with its site's host beside it, its tagline, and its one button. A
-   hairline parts them: each cell draws one on its left and top, and the
-   strip clips the ones on its own edge. */
+   hairline parts them: each cell draws one on its right and top, and the
+   strip clips the ones on its own edge. A last row they don't fill has no
+   cells to draw the rest of the line over it, so the last cell draws that
+   line whole (yetone: 这里的分割线怎么缺胳膊少腿的). */
 .pm-partners .pm-sechead { align-items: center; }
-.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
-.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); }
-.pm-prow:hover { background: color-mix(in srgb, var(--pill) 60%, transparent); }
-.pm-prow:focus-visible { box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); position: relative; isolation: isolate; border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: 1px 0 0 var(--line), 0 -1px 0 var(--line); }
+/* as wide as the strip, which it is placed in; as high as the cell's top,
+   where it would stand in the cell (its padding and the line up) */
+.pm-prow:last-child::before { content: ""; position: absolute; left: 0; right: 0; height: 1px; align-self: flex-start; margin-top: -15px; background: var(--line); pointer-events: none; }
+/* under the line the cell before it draws on it */
+.pm-prow:hover { z-index: -1; background: color-mix(in srgb, var(--pill) 60%, transparent); }
+.pm-prow:focus-visible { box-shadow: 1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
 .pm-prow .pm-logo { width: 36px; height: 36px; border-radius: 10px; }
 .pm-prow .pm-logo .ic { width: 20px; height: 20px; }
 .pm-prow .pm-rwho { gap: 2px; }

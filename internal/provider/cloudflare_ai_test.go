@@ -147,7 +147,7 @@ func TestCloudflareModels(t *testing.T) {
 			t.Errorf("not asked %s: %v", want, asked)
 		}
 	}
-	ms := cloudflareSavedNow(t).Available()
+	ms := ptrTo(cloudflareSavedNow(t)).Available()
 	want := "@cf/deepseek-ai/deepseek-v4.1-flash-1214 "
 	if got := idLine(ms); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, " "+cloudflareThree+" @cf/cloudflare/clef-2 @cf/cloudflare/clef-omni") {
 		t.Fatalf("listed: %s", got)
@@ -162,7 +162,7 @@ func TestCloudflareModels(t *testing.T) {
 	if len(ms) != 7+5 {
 		t.Errorf("%d models: %s", len(ms), idLine(ms))
 	}
-	for _, id := range []string{"@cf/cloudflare/clairic", "@cf/baai/bge-reranker-base", "@cf/openai/whisper-large-v3-turbo", "@cf/black-forest-labs/flux-1-schnell", "@cf/filler/m1"} {
+	for _, id := range []string{"@cf/cloudflare/clairic", "@cf/baai/bge-reranker-base", "@cf/openai/whisper-large-v3-turbo", "@cf/black-forest-labs/flux-1-schnell", "@cf/black-forest-labs/flux-2-dev", "@cf/leonardo/lucid-origin", "@cf/filler/m1"} {
 		if _, ok := by[id]; ok {
 			t.Errorf("%s is offered", id)
 		}
@@ -175,7 +175,7 @@ func TestCloudflareModels(t *testing.T) {
 	if strings.Join(glm.Efforts, " ") != "low high max" || !glm.AlwaysThinks {
 		t.Errorf("glm: %+v", glm)
 	}
-	if pr, ok := cloudflareSavedNow(t).cloudflareListPrice("@cf/zai-org/glm-5.3"); !ok || pr.Input != 1.4 || pr.Output != 4.4 || pr.CacheRead != 0.26 {
+	if pr, ok := ptrTo(cloudflareSavedNow(t)).cloudflareListPrice("@cf/zai-org/glm-5.3"); !ok || pr.Input != 1.4 || pr.Output != 4.4 || pr.CacheRead != 0.26 {
 		t.Errorf("glm's price: %+v %v", pr, ok)
 	}
 	if m := by["@cf/utter-project/eurollm-9b-it"]; m.Price != nil || m.Context != 32000 {
@@ -205,9 +205,18 @@ func TestCloudflareModels(t *testing.T) {
 		if m.Serves != catalog.ServesEmbedding || m.Decides {
 			t.Errorf("%s: %+v", id, m)
 		}
-		if pr, ok := cloudflareSavedNow(t).cloudflareListPrice(id); !ok || pr.Input != price {
+		if pr, ok := ptrTo(cloudflareSavedNow(t)).cloudflareListPrice(id); !ok || pr.Input != price {
 			t.Errorf("%s's price: %+v %v", id, pr, ok)
 		}
+	}
+	// the image models are picked for images, FLUX.2 with images to draw from
+	var draws []string
+	for _, m := range catalog.LiveDrawersShared(CloudflarePreset) {
+		draws = append(draws, fmt.Sprintf("%s %v", m.ID, m.Images))
+	}
+	slices.Sort(draws)
+	if got := strings.Join(draws, ", "); got != "@cf/black-forest-labs/flux-1-schnell false, @cf/black-forest-labs/flux-2-dev true, @cf/leonardo/lucid-origin false, @cf/leonardo/phoenix-1.0 false" {
+		t.Errorf("drawn with: %s", got)
 	}
 	// agents are given the chat models, not the decision ones
 	var served []string
@@ -234,7 +243,7 @@ func TestCloudflareModelsUnread(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "Internal error") {
 			t.Fatalf("page %s: %v", page, err)
 		}
-		if got := idLine(cloudflareSavedNow(t).Available()); got != cloudflareThree {
+		if got := idLine(ptrTo(cloudflareSavedNow(t)).Available()); got != cloudflareThree {
 			t.Fatalf("page %s: %s", page, got)
 		}
 	}
@@ -242,12 +251,12 @@ func TestCloudflareModelsUnread(t *testing.T) {
 	if _, err := p.Fetch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	before := idLine(cloudflareSavedNow(t).Available())
+	before := idLine(ptrTo(cloudflareSavedNow(t)).Available())
 	up.fail = "2"
 	if _, err := p.Fetch(context.Background()); err == nil {
 		t.Fatal("half a list passed")
 	}
-	if got := idLine(cloudflareSavedNow(t).Available()); got != before || !strings.Contains(got, "glm-5.3") {
+	if got := idLine(ptrTo(cloudflareSavedNow(t)).Available()); got != before || !strings.Contains(got, "glm-5.3") {
 		t.Fatalf("after a failed read: %s", got)
 	}
 }
@@ -315,7 +324,7 @@ func TestCloudflareSavedBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("its list read")
-			if got := idLine(cloudflareSavedNow(t).Available()); !strings.Contains(got, "@cf/zai-org/glm-5.3") {
+			if got := idLine(ptrTo(cloudflareSavedNow(t)).Available()); !strings.Contains(got, "@cf/zai-org/glm-5.3") {
 				t.Errorf("nothing to tick: %s", got)
 			}
 			// one ticked is chatted with, and tested so

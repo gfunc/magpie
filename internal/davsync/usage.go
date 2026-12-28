@@ -6,7 +6,10 @@ package davsync
 // down for the Usage page. Beside its days, a computer puts what it read
 // of its accounts' windows over time (#651), at magpie/usage/<id>.magpie-quotas,
 // sealed alike, and merges the others' into its own (provider.MergeQuotaHistory)
-// for the quota cards' curves. A computer writes and deletes its own files
+// for the quota cards' curves. The labels the user put on sessions (package
+// labels) go the same way, at magpie/usage/<id>.magpie-labels, and the
+// titles of its sessions where the user picked that (titles_share.go). A computer
+// writes and deletes its own files
 // alone, so none is ever written over by another; nothing of them is in the
 // backup, nor in what is hashed to tell whether it changed. A magpie
 // before them never looks in the folder.
@@ -28,6 +31,8 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/backup"
+	"github.com/yetone/magpie/internal/labels"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/usage"
@@ -38,6 +43,7 @@ const (
 	usageFolder = "usage"
 	usageExt    = ".magpie-usage"
 	quotasExt   = ".magpie-quotas"
+	labelsExt   = ".magpie-labels"
 )
 
 // usageEvery is how often a sync shares usage; a sync asked for (SyncNow)
@@ -48,18 +54,24 @@ var usageEvery = 15 * time.Minute
 type usageState struct {
 	At time.Time `json:"at,omitzero"`
 	// Sent are this computer's days put on the server, each hashed as sent,
-	// and namedOn
+	// and namedOn and madeOn
 	Sent map[string]string `json:"sent,omitempty"`
 	// Got are the other computers' files brought in, each at the version listed
 	Got map[string]string `json:"got,omitempty"`
-	// Whole is the window of days having been put once; after it, only
-	// yesterday and today are made again
+	// Whole is the window of days having been put once; after it, only the
+	// days since the last share (madeOn) and yesterday are made again
 	Whole bool   `json:"whole,omitempty"`
 	Error string `json:"error,omitempty"`
 	// QuotasSent is this computer's quota history as last put, hashed;
 	// Quotas the others' brought in, each at the version listed
 	QuotasSent string            `json:"quotasSent,omitempty"`
 	Quotas     map[string]string `json:"quotas,omitempty"`
+	// LabelsSent and Labels are the same of the session labels
+	LabelsSent string            `json:"labelsSent,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	// TitlesSent and Titles are the same of the session titles
+	TitlesSent string            `json:"titlesSent,omitempty"`
+	Titles     map[string]string `json:"titles,omitempty"`
 	// Served are the rids each day put said its gateway served through a
 	// plugin that lists its account's calls (usage.ServedDays), hashed: a
 	// day's that changed is made again, before yesterday too
@@ -67,12 +79,24 @@ type usageState struct {
 	// Repos is how far the days put before their calls named a repository
 	// are (shareRepos); nil until a magpie that names them has shared once
 	Repos *repoState `json:"repos,omitempty"`
+	// Days is the Config.UsageDays the last round ran with: once it is
+	// another, the next round doesn't wait for usageEvery
+	Days int `json:"days,omitempty"`
+	// Back is the day back to which this computer's days before the window
+	// are on the server (putOlder); "" while none are asked for, or not all
+	// are there yet
+	Back string `json:"back,omitempty"`
 }
 
 // namedOn is where Sent has the day the naming of the repositories was last
 // begun, among the days it holds: an older magpie sharing from this computer
 // too writes off what it doesn't know, Repos with it, and leaves this.
 const namedOn = "repos"
+
+// madeOn is where Sent has the day this computer's days were last made up
+// to: the next share goes on from it, that day put while it still went on.
+// It is among the days for the same reason as namedOn.
+const madeOn = "made"
 
 // repoState is what is left of naming the repositories in days shared
 // already. An older magpie's sync writes it off: it is begun again then, at
@@ -109,6 +133,35 @@ type files interface {
 	remove(ctx context.Context, name string) error
 }
 
+// sub is which of magpie's folders on the server a remote's files are in:
+// the usage's unless said (in), "artifacts/a" and the like for the Artifacts pages.
+type sub string
+
+func (s sub) dir() string {
+	if s == "" {
+		return usageFolder
+	}
+	return string(s)
+}
+
+// has is whether name is a file magpie puts there: a WebDAV server or a
+// repository can hold others.
+func (s sub) has(name string) bool {
+	if s != "" {
+		return pageFile(name)
+	}
+	return strings.HasSuffix(name, usageExt) || strings.HasSuffix(name, quotasExt) || strings.HasSuffix(name, labelsExt) || strings.HasSuffix(name, titlesExt) || strings.HasSuffix(name, agentsExt) || pluginFile(name)
+}
+
+// foldered is a remote whose files can be those of another folder.
+type foldered interface{ in(sub) files }
+
+func (d *dav) in(s sub) files    { c := *d; c.sub = s; return &c }
+func (s *s3) in(f sub) files     { c := *s; c.sub = f; return &c }
+func (a *azure) in(s sub) files  { c := *a; c.sub = s; return &c }
+func (g *github) in(s sub) files { c := *g; c.sub = s; return &c }
+func (g *gdrive) in(s sub) files { c := *g; c.sub, c.usage = s, nil; return &c }
+
 // shareUsage puts this computer's days on the server and brings the others'
 // in. Its failure is kept apart from the sync's: the setup synced all the same.
 func shareUsage(ctx context.Context, c Config, st *state, force bool) {
@@ -122,7 +175,7 @@ func shareUsage(ctx context.Context, c Config, st *state, force bool) {
 		u = &usageState{}
 		st.Usage = u
 	}
-	if !force && time.Since(u.At) < usageEvery {
+	if !force && u.Days == c.UsageDays && time.Since(u.At) < usageEvery {
 		return
 	}
 	r, err := newRemote(c)
@@ -136,9 +189,35 @@ func shareUsage(ctx context.Context, c Config, st *state, force bool) {
 	u.Error = ""
 	if err := shareWith(ctx, c, u, fs); err != nil {
 		u.Error = err.Error()
-		return
+		// the days before the window alone went wrong: they are gone on
+		// with at the next share, not the whole history read again at
+		// every sync until they do
+		if _, only := err.(olderFault); !only {
+			return
+		}
 	}
-	u.At = time.Now()
+	u.At, u.Days = time.Now(), c.UsageDays
+}
+
+// goesOn is the day from which a share makes this computer's days again: the
+// whole window the first time, then the day of the last share, which can be
+// days ago (the computer was off, the server out of reach), and yesterday at
+// the latest. noted is whether that day was kept: an older magpie kept none
+// and went back to yesterday only, so what it left out is looked for once.
+func (u *usageState) goesOn(today, first time.Time) (since time.Time, noted bool) {
+	if !u.Whole {
+		return first, true
+	}
+	since = today.AddDate(0, 0, -1)
+	last, err := time.ParseInLocation(time.DateOnly, u.Sent[madeOn], time.Local)
+	if noted = err == nil; !noted {
+		at := u.At.Local()
+		last = time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.Local)
+	}
+	if last.Before(since) {
+		since = last
+	}
+	return since, noted
 }
 
 func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
@@ -152,9 +231,15 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	first := today.AddDate(0, 0, 1-usage.SharedDays)
 	from := first.Format(time.DateOnly)
-	since := first
-	if u.Whole {
-		since = today.AddDate(0, 0, -1)
+	keep := c.keepUsageFrom(today)
+	since, noted := u.goesOn(today, first)
+	if since.Before(first) {
+		// longer ago than the window: the days that left it unput are
+		// putOlder's, and the one put in part is put again
+		if day := since.Format(time.DateOnly); u.Sent[day] != "" {
+			u.Sent[day] = inPart
+		}
+		u.Back, since = "", first
 	}
 	if u.Sent == nil {
 		u.Sent = map[string]string{}
@@ -180,7 +265,16 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 	// every share: the two would write over each other's files for good
 	day0 := today.Format(time.DateOnly)
 	waits := whole && u.Repos == nil && u.Sent[namedOn] == day0
-	days, unsure := usage.OwnDays(since)
+	made := since
+	if !noted {
+		made = first
+	}
+	days, unsure := usage.OwnDays(made)
+	for day := range days { // put already, and nothing to make again
+		if day < since.Format(time.DateOnly) && u.Sent[day] != "" {
+			delete(days, day)
+		}
+	}
 	for day := range served {
 		if _, ok := days[day]; !ok && day >= since.Format(time.DateOnly) {
 			days[day] = []usage.SharedCall{}
@@ -222,7 +316,7 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 			u.Served[day] = sum([]byte(strings.Join(rids, "\n")))
 		}
 	}
-	u.Whole = true
+	u.Whole, u.Sent[madeOn] = true, day0
 	if !waits {
 		if u.Repos == nil {
 			u.Sent[namedOn] = day0
@@ -240,23 +334,32 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 			r.Again = r.Again[1:]
 		}
 	}
-	there := map[string]bool{}
+	there, here := map[string]bool{}, map[string]bool{}
+	for _, k := range usage.SharedKept() {
+		here[k] = true
+	}
+	var past, older []string   // this computer's no longer kept, the others' before the window
+	own := map[string]string{} // this computer's days before the window
 	for f, ver := range listed {
 		who, day, ok := usageName(f)
 		if !ok {
 			continue
 		}
 		if who == id {
-			if day < from { // the window's end: its owner takes it away
-				fs.remove(ctx, f)
+			switch {
+			case day < keep: // its owner takes it away
+				past = append(past, f)
+			case day < from:
+				own[day] = f
 			}
 			continue
 		}
+		there[who+"/"+day] = true
 		if day < from {
+			older = append(older, f)
 			continue
 		}
-		there[who+"/"+day] = true
-		if ver != "" && u.Got[f] == ver && kept(who, day) {
+		if ver != "" && u.Got[f] == ver && here[who+"/"+day] {
 			continue
 		}
 		d, err := readDay(ctx, fs, f, c.Passphrase)
@@ -271,8 +374,10 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 		}
 		u.Got[f] = ver
 	}
+	removePast(ctx, fs, past)
+	late := takeOlder(ctx, c, u, fs, listed, older, here)
 	for day := range u.Sent {
-		if day < from {
+		if day < keep {
 			delete(u.Sent, day)
 		}
 	}
@@ -303,10 +408,21 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 	if err := shareQuotas(ctx, c, u, fs, listed, id); err != nil {
 		return err
 	}
-	if waits {
-		return nil
+	// labels that can't be read here, or another computer's, keep back
+	// nothing but the labels
+	partly := shareLabels(ctx, c, u, fs, listed, id)
+	// nor do titles that can't be masked
+	partly = errors.Join(partly, shareTitles(ctx, c, u, fs, listed, id, days, first, since))
+	if !waits {
+		if err := shareRepos(ctx, c, u, fs, listed, id, from); err != nil {
+			return err
+		}
 	}
-	return shareRepos(ctx, c, u, fs, listed, id, from)
+	late = errors.Join(late, putOlder(ctx, c, u, fs, usage.SharedDay{Computer: id, Name: name, Host: host}, keep, from, own))
+	if partly == nil && late != nil {
+		return olderFault{late}
+	}
+	return errors.Join(partly, late)
 }
 
 // shared notes that days, all from since on, were put with their
@@ -434,53 +550,61 @@ func shareRepos(ctx context.Context, c Config, u *usageState, fs files, listed m
 // (by account, window and when it was read), so what came from another and
 // goes up again with this one's is nothing twice.
 func shareQuotas(ctx context.Context, c Config, u *usageState, fs files, listed map[string]string, id string) error {
-	if u.Quotas == nil {
-		u.Quotas = map[string]string{}
+	return shareMerged(ctx, c, fs, listed, id, quotasExt, &u.Quotas, &u.QuotasSent,
+		func(b []byte) error { return provider.MergeQuotaHistory(b, time.Now()) },
+		func() ([]byte, error) { return provider.QuotaHistoryData(), nil })
+}
+
+// shareLabels does the same with the labels on sessions: of two changes to
+// one label of a session the later stands (labels.Merge).
+func shareLabels(ctx context.Context, c Config, u *usageState, fs files, listed map[string]string, id string) error {
+	return shareMerged(ctx, c, fs, listed, id, labelsExt, &u.Labels, &u.LabelsSent, labels.Merge, labels.Data)
+}
+
+// shareMerged brings in the other computers' files ending in ext that
+// changed since they were brought in, each merged into this computer's own,
+// then puts this one's up when that changed. brought is each file's version
+// as brought in, sent the hash of this one's as last put.
+func shareMerged(ctx context.Context, c Config, fs files, listed map[string]string, id, ext string, brought *map[string]string, sent *string, merge func([]byte) error, data func() ([]byte, error)) error {
+	if *brought == nil {
+		*brought = map[string]string{}
 	}
+	got := *brought
 	for f, ver := range listed {
-		who, ok := strings.CutSuffix(f, quotasExt)
+		who, ok := strings.CutSuffix(f, ext)
 		if !ok || who == id || !usage.ValidComputer(who) {
 			continue
 		}
-		if ver != "" && u.Quotas[f] == ver {
+		if ver != "" && got[f] == ver {
 			continue
 		}
 		plain, err := readSealed(ctx, fs, f, c.Passphrase)
 		if err != nil {
 			return err
 		}
-		if err := provider.MergeQuotaHistory(plain, time.Now()); err != nil {
+		if err := merge(plain); err != nil {
 			return fmt.Errorf("reading %s: %w", f, err)
 		}
-		u.Quotas[f] = ver
+		got[f] = ver
 	}
-	for f := range u.Quotas {
+	for f := range got {
 		if _, ok := listed[f]; !ok {
-			delete(u.Quotas, f)
+			delete(got, f)
 		}
 	}
-	plain := provider.QuotaHistoryData()
-	if len(plain) == 0 {
-		return nil
-	}
-	h := sum(plain)
-	if u.QuotasSent == h {
-		return nil
-	}
-	if err := writeSealed(ctx, fs, id+quotasExt, plain, c.Passphrase); err != nil {
+	plain, err := data()
+	if err != nil || len(plain) == 0 {
 		return err
 	}
-	u.QuotasSent = h
-	return nil
-}
-
-func kept(who, day string) bool {
-	for _, k := range usage.SharedKept() {
-		if k == who+"/"+day {
-			return true
-		}
+	h := sum(plain)
+	if *sent == h {
+		return nil
 	}
-	return false
+	if err := writeSealed(ctx, fs, id+ext, plain, c.Passphrase); err != nil {
+		return err
+	}
+	*sent = h
+	return nil
 }
 
 // usageName is a usage file's computer and day.
@@ -531,10 +655,15 @@ func writeSealed(ctx context.Context, fs files, f string, plain []byte, pass str
 }
 
 func openSealed(sealed []byte, f, pass string) ([]byte, error) {
-	z, err := backup.OpenData(sealed, pass)
+	b, err := unseal(sealed, pass)
 	if errors.Is(err, backup.ErrPassphrase) {
 		return nil, fmt.Errorf("the passphrase doesn't open %s: another computer shares its usage sealed with another one", f)
 	}
+	return b, err
+}
+
+func unseal(sealed []byte, pass string) ([]byte, error) {
+	z, err := backup.OpenData(sealed, pass)
 	if err != nil {
 		return nil, err
 	}
@@ -547,19 +676,45 @@ func openSealed(sealed []byte, f, pass string) ([]byte, error) {
 
 // WebDAV
 
-func (d *dav) usageURL(name string) string { return d.url(folder, usageFolder, name) }
+func (d *dav) usageURL(name string) string { return d.url(folder, d.sub.dir(), name) }
+
+// davPages is how many pages a listing is followed over.
+const davPages = 100
 
 func (d *dav) list(ctx context.Context) (map[string]string, error) {
-	res, err := d.do(ctx, "PROPFIND", d.usageURL(""), nil, map[string]string{"Depth": "1"})
+	out := map[string]string{}
+	asked := map[string]bool{}
+	for at := d.usageURL(""); at != ""; {
+		if asked[at] || len(asked) == davPages {
+			return nil, fmt.Errorf("listing %s/%s on the WebDAV server: its pages don't end", folder, d.sub.dir())
+		}
+		asked[at] = true
+		next, err := d.listPage(ctx, at, len(asked) == 1, out)
+		if err != nil {
+			return nil, err
+		}
+		at = next
+	}
+	return out, nil
+}
+
+// listPage adds the files the listing at names to out. A server may list a
+// large folder in pages, each naming the next in a Link header (Jianguoyun
+// does, past 750 files): next is that one's address, "" at the last.
+func (d *dav) listPage(ctx context.Context, at string, first bool, out map[string]string) (next string, err error) {
+	res, err := d.do(ctx, "PROPFIND", at, nil, map[string]string{"Depth": "1"})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusGone {
-		return map[string]string{}, nil
+	if first && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusGone) {
+		return "", nil
 	}
 	if res.StatusCode != http.StatusMultiStatus {
-		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: HTTP %d", folder, usageFolder, res.StatusCode)
+		return "", fmt.Errorf("listing %s/%s on the WebDAV server: HTTP %d", folder, d.sub.dir(), res.StatusCode)
+	}
+	if next, err = nextPage(at, res.Header.Values("Link")); err != nil {
+		return "", fmt.Errorf("listing %s/%s on the WebDAV server: %w", folder, d.sub.dir(), err)
 	}
 	var ms struct {
 		Responses []struct {
@@ -571,16 +726,15 @@ func (d *dav) list(ctx context.Context) (map[string]string, error) {
 		} `xml:"response"`
 	}
 	if err := xml.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&ms); err != nil {
-		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: %w", folder, usageFolder, err)
+		return "", fmt.Errorf("listing %s/%s on the WebDAV server: %w", folder, d.sub.dir(), err)
 	}
-	out := map[string]string{}
 	for _, r := range ms.Responses {
 		h := r.Href
 		if u, err := url.Parse(h); err == nil {
 			h = u.Path
 		}
 		name := pathpkg.Base(strings.TrimRight(h, "/"))
-		if r.Collected != nil || !strings.HasSuffix(name, usageExt) && !strings.HasSuffix(name, quotasExt) && !strings.HasSuffix(name, agentsExt) && !pluginFile(name) {
+		if r.Collected != nil || !d.sub.has(name) {
 			continue
 		}
 		v := r.ETag
@@ -589,8 +743,35 @@ func (d *dav) list(ctx context.Context) (map[string]string, error) {
 		}
 		out[name] = v
 	}
-	return out, nil
+	return next, nil
 }
+
+// nextPage is the address a Link header names as the page after at's. The
+// password goes with every request, so a page on another server is refused.
+func nextPage(at string, links []string) (string, error) {
+	for _, l := range strings.Split(strings.Join(links, ","), ",") {
+		ref, rel, _ := strings.Cut(l, ">")
+		ref, ok := strings.CutPrefix(strings.TrimSpace(ref), "<")
+		if !ok || !nextRel.MatchString(rel) {
+			continue
+		}
+		from, err := url.Parse(at)
+		if err != nil {
+			return "", err
+		}
+		to, err := from.Parse(ref)
+		if err != nil {
+			return "", err
+		}
+		if to.Scheme != from.Scheme || !strings.EqualFold(to.Host, from.Host) {
+			return "", fmt.Errorf("its next page is on another server, %s", to.Host)
+		}
+		return to.String(), nil
+	}
+	return "", nil
+}
+
+var nextRel = lazyre.New(`(?i);\s*rel\s*=\s*"?next"?\s*(;|$)`)
 
 func (d *dav) read(ctx context.Context, name string) ([]byte, error) {
 	res, err := d.do(ctx, http.MethodGet, d.usageURL(name), nil, nil)
@@ -622,15 +803,19 @@ func (d *dav) write(ctx context.Context, name string, data []byte) error {
 			}
 			return nil
 		case try == 0 && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusForbidden):
-			// the folder isn't there yet: magpie's, then usage in it
+			// the folder isn't there yet: magpie's, then the one in it
 			if err := d.mkcol(ctx); err != nil {
 				return err
 			}
-			mk, err := d.do(ctx, "MKCOL", d.url(folder, usageFolder)+"/", nil, nil)
-			if err != nil {
-				return err
+			at := folder
+			for _, part := range strings.Split(d.sub.dir(), "/") {
+				at += "/" + part
+				mk, err := d.do(ctx, "MKCOL", d.url(at)+"/", nil, nil)
+				if err != nil {
+					return err
+				}
+				mk.Body.Close()
 			}
-			mk.Body.Close()
 			continue
 		}
 		return fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)
@@ -649,7 +834,7 @@ func (d *dav) remove(ctx context.Context, name string) error {
 // S3
 
 func (s *s3) usageKey(name string) string {
-	return strings.TrimSuffix(s.key, file) + usageFolder + "/" + name
+	return strings.TrimSuffix(s.key, file) + s.sub.dir() + "/" + name
 }
 
 func (s *s3) list(ctx context.Context) (map[string]string, error) {

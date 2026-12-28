@@ -119,8 +119,14 @@ still judges by `fromBrowser`.
   computer's. A `dir:` project is kept under `dir:remote:<key id>:`, apart
   from this computer's folders and other keys'. Its root is a folder there
   (`elsewhere`): a relative `project` isn't looked for here, nor its
-  instruction files (`TestMemoryMCPRemoteProjectHeaders`, #8880). Without
-  the headers it saves globally or names a project by its key.
+  instruction files (`TestMemoryMCPRemoteProjectHeaders`, #8880). A root on
+  a stranger's computer (`\\host.example\share`, `uncpath`) isn't kept,
+  whatever this system is, as memories sync to the user's Windows
+  computers, which would send that host the user's sign-in; one kept
+  before, synced or restored is never looked at (`projectHere`,
+  `projectFilesNote`; `TestMemoryMCPKeepsNoFolderOnAStrangersComputer`,
+  `TestDigestLooksAtNoFolderOnAStrangersComputer`). Without the headers it
+  saves globally or names a project by its key.
 
 - The Library offers it in the market as `magpie-memory`
   ([market.go](../../internal/library/market.go)), run as
@@ -354,7 +360,7 @@ further (`State.Since`), unless a range is picked.
   `TestStopEndsTheRun`). Before, every run read 10, and 400 took 40
   hours (RealZeroP27 on X).
 - An agent magpie learns to read after someone switched this on (`later`:
-  dsh) doesn't have all its old conversations sent on the update. It
+  dsh, Cline, Droid, Alma) doesn't have all its old conversations sent on the update. It
   starts as learning itself does when first switched on: the last seven
   days before the first run that could read it (`State.From`,
   `startLater`), whatever range was picked before, for the hourly run and
@@ -483,6 +489,20 @@ further (`State.Since`), unless a range is picked.
   `im`) or one typed by a reader of a shared session is someone else's
   (`Part.By`), and every other kind is dsh's own, context
   (`TestDshTranscript`, `TestDshTranscriptOthersWords`).
+  Cline followed (`clineTranscript`, `TestClineTranscript`): a message's
+  `metadata` (`kind`, `displayRole`, `displayOnly`, `userRunSpan`) says
+  which ones Cline wrote as the user, and a prompt's words stand in
+  `<user_input>`, apart from the notices beside them (`clineTyped`).
+  Droid followed (`droidTranscript`, `TestDroidTranscript`): a message it
+  keeps from its own views (`visibility`, `isUserVisible`,
+  `hiddenFromUserViews`, a hook's) is context, as are the tags it puts in
+  a prompt (`droidTags`), and one from another session, `droid exec` or
+  an automation (`sender`, `userMessageSource`) is not the user's
+  (`droidBy`).
+  Alma followed (`almaTranscript`, `TestAlmaTranscript`), the last one
+  named there: the messages its thread shows (`metadata.activePath`), a
+  turn no person took told by Alma's own rule (`almaBy`), and what it
+  wrote before a message from a chat split off as context (`almaTyped`).
 - A turn counts by what the user said, a user `text` part. WorkBuddy
   (and WorkBuddy AI, CodeBuddy Code) writes each turn as one block, its
   `<system-reminder>` context and then the words in `<user_query>`, in

@@ -31,7 +31,7 @@ type flatTOML struct {
 // Open is the file at path. A missing file is an empty one. One that isn't
 // TOML magpie can read is an error and is left as it is: what it holds is
 // unknown, never nothing to keep.
-func (f flatTOML) Open(path string) (hookFile, error) {
+func (f flatTOML) Open(path string) (hooksFileRead, error) {
 	spans, err := edit.TOMLArraySpans(path, f.table)
 	if err != nil {
 		return nil, err

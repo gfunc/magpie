@@ -1352,7 +1352,7 @@ func seenApart(was, next []savedLogin, let func(was, next time.Time) bool) bool 
 // the app's Providers row says as "{user} is signed out", for magpie
 // providers and the TUI to say the same (LeeHom on Discord: Claude Code
 // listed on two lapsed accounts).
-func (p Provider) SignedOut() bool {
+func (p *Provider) SignedOut() bool {
 	if p.Account == nil {
 		return false
 	}
@@ -2031,15 +2031,23 @@ func ForgetLogin(agent, user string) error {
 // which is being removed: "" when it isn't signed in to user, or has no
 // other saved that it can be signed in to (switchable). The first other in
 // the order that is on, else one whose sign-in still holds, else any other.
+// Codex on a ChatGPT Free account is given no image generation tool
+// whatever the model (codex-rs core/src/tools/spec_plan.rs), so of those
+// that would do, one known to be Free comes after the others.
 func nextOnForget(agent, user string) string {
 	ls := Logins(agent)
 	if !slices.ContainsFunc(ls, func(l Login) bool { return l.Active && strings.EqualFold(l.User, user) }) {
 		return ""
 	}
 	ls = slices.DeleteFunc(ls, func(l Login) bool { return !switchable(l) })
+	paid := func(l Login) bool { return agent != "codex" || !chatGPTFree(l.Plan) }
+	on := func(l Login) bool { return l.On && !l.Paused && l.Lapsed == "" }
+	holds := func(l Login) bool { return l.Lapsed == "" }
 	for _, fit := range []func(Login) bool{
-		func(l Login) bool { return l.On && !l.Paused && l.Lapsed == "" },
-		func(l Login) bool { return l.Lapsed == "" },
+		func(l Login) bool { return on(l) && paid(l) },
+		on,
+		func(l Login) bool { return holds(l) && paid(l) },
+		holds,
 		func(Login) bool { return true },
 	} {
 		for _, l := range ls {

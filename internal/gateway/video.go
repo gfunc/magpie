@@ -305,11 +305,11 @@ func markedKey(p provider.Provider, by string) (provider.Provider, bool) {
 
 // videomaker is the model a request that names none makes its video with:
 // the Settings' VideoGen while it resolves, else AutoVideomaker's, unless
-// the Settings turned image generation off, which turns video off with
-// it. None when it is off or no provider makes videos.
+// the Settings turned video generation off, or image generation, which
+// turns video off with it. None when it is off or no provider makes videos.
 func videomaker() (string, bool) {
 	st := settings.Load()
-	if st.ImageGen == "off" {
+	if st.ImageGen == "off" || st.VideoGen == "off" {
 		return "", false
 	}
 	if v := st.VideoGen; v != "" && VideomakerMissingOf(v) == "" {
@@ -338,7 +338,7 @@ func VideomakerMissing() string { return VideomakerMissingOf(provider.HeldSettin
 // no longer marks a video model, #1399). A routing group resolves while
 // one of its members makes videos.
 func VideomakerMissingOf(v string) string {
-	if v == "" {
+	if v == "" || v == "off" {
 		return ""
 	}
 	if provider.IsGroupRef(v) {
@@ -1194,6 +1194,10 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if f.Model == "" {
 		m, ok := videomaker()
 		if !ok {
+			if st := settings.Ref(); st.VideoGen == "off" && st.ImageGen != "off" {
+				refuse(400, videoOffSays+", or name one")
+				return
+			}
 			refuse(400, "no model to make videos with: sign in to a Grok subscription or set up a provider that makes videos (a MiniMax API key makes them with MiniMax-H3), and leave Settings → Models → Images → Image generation on, or name one")
 			return
 		}
@@ -1208,7 +1212,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		if off, isOff := provider.SwitchedOff(f.Model); isOff && nameTold(r, f.Model) {
-			refuse(404, switchedOff(off, f.Model))
+			refuse(404, switchedOff(r, off, f.Model))
 			return
 		}
 		refuse(404, fmt.Sprintf("magpie knows no model %q to make videos with", f.Model))
@@ -1251,6 +1255,11 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			refuse(st, msg)
 			return
 		}
+		var reserved []provider.RuleOnly
+		if ms, reserved = provider.RuleOnlyOut(g, ms, provider.NoRules); len(ms) == 0 && len(reserved) > 0 {
+			refuse(400, ruleOnlyError(f.Model, reserved)) // rules are for chats
+			return
+		}
 		var keeps map[string]bool
 		if keyHeld {
 			keeps = groupKeeps(keyWho, g, ms)
@@ -1273,6 +1282,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if !unmaskedMembers(tries) {
 		var unmask func()
 		w, f.Prompt, unmask, hits, err = redactedPromptHits(r.Context(), w, f.Prompt)
+		keepURLs(w)
 		defer unmask()
 		// the fields passed on as they came are masked as the prompt is: a
 		// negative_prompt is the user's text all the same
@@ -1307,6 +1317,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if n > 0 && f.Prompt == prompt { // the prompt's mask wraps w already
 		var done func()
 		w, done = restoring(w)
+		keepURLs(w)
 		defer done()
 	}
 	ctx, cancel := drawWithin(withSide(r.Context(), side), videoTimeout)
@@ -1566,14 +1577,14 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	b, code, err := s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
 	for {
 		if err == nil {
-			servedSideKey(cand)
-			servedMedia(cand)
+			servedSideKey(&cand)
+			servedMedia(&cand)
 			break
 		}
 		suspended := false
 		if ctx.Err() == nil {
-			suspended = !cand.off && azureSuspended(cand, code)
-			s.restSuspendedSide(cand, code, err.Error())
+			suspended = !cand.off && azureSuspended(&cand, code)
+			s.restSuspendedSide(&cand, code, err.Error())
 		}
 		// a key answering 404 that it doesn't serve the model, or an Azure
 		// key that just rested suspended (#10844), hands it to the next
@@ -1625,7 +1636,7 @@ func videoAsker(r *http.Request, p provider.Provider) (provider.Provider, string
 		return p, ""
 	}
 	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || filmsWorkBuddy(p) || arkMedia(p) && len(customVideomakers(p)) > 0) {
-		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, candidate{p: p}) {
+		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, &candidate{p: p}) {
 			return p, ""
 		}
 		return p, keyAccountsError(who, p.ID)
@@ -1671,6 +1682,7 @@ func (s *Server) openAIVideo(ctx context.Context, p provider.Provider, vendorID,
 func (s *Server) videosGet(w http.ResponseWriter, r *http.Request) {
 	// A later poll can echo the prompt masked when the video was created.
 	w, done := restoring(w)
+	keepURLs(w)
 	defer done()
 	id := r.PathValue("id")
 	p, vendorID, started, err := videoMaker(id)

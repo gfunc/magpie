@@ -34,8 +34,10 @@ type Result struct {
 	// Gone are, for an update of skills, the ones their sources no longer
 	// have: removed there, not failed (skill_gone.go)
 	Gone []string `json:"gone,omitempty"`
-	// Warned are, for an update of skills, the ones not updated, or not
-	// added, for the warnings that would bring (skill_update_check.go)
+	// Warned are, for an update of skills or plugins, the ones not updated,
+	// or not added, for the warnings that would bring
+	// (skill_update_check.go, plugin_update_check.go), and for an install
+	// the ones with warnings nobody was shown (install_check.go)
 	Warned []HeldUpdate `json:"warned,omitempty"`
 	// Unimported are, for skills, servers or hooks brought in together,
 	// the ones that couldn't be (What is skill:<name>, mcp:<name> or
@@ -540,7 +542,17 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			mine = append(mine, name)
 			toolsOff[name] = a.ToolsOff[name]
 			startup[name] = wroteOf(a.Startup, a.Calls, name)
-		} else if had, ok := t.MCP.decode(name, e); ok && e != nil {
+			continue
+		}
+		s, as := l.server(name), name
+		if to := l.renamed[name]; s == nil && to != "" {
+			s, as = l.server(to), to
+		}
+		if s == nil && name == HubEntry {
+			s = l.hubServerFor(t)
+		}
+		a.keepOwn(t.MCP, s, as, e, wroteOf(a.Startup, a.Calls, name), a.ToolsOff[name])
+		if had, ok := t.MCP.decode(name, e); ok && e != nil {
 			res.dropped = append(res.dropped, had)
 		}
 	}
@@ -559,7 +571,9 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			if e, ok := entries[s.Name]; !ok || t.MCP.foreign(e) != nil || l.sharerWrote(t, s.Name) {
 				continue
 			}
-			write("mcp:"+s.Name, func() error { return t.MCP.del(s.Name) })
+			if write("mcp:"+s.Name, func() error { return t.MCP.del(s.Name) }) {
+				a.keepOwn(t.MCP, s, s.Name, entries[s.Name], timesWrote{}, nil)
+			}
 		}
 	}
 	given := []*Server{}
@@ -617,6 +631,12 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			res.fail(id, "mcp:"+s.Name, err)
 			continue
 		}
+		// one written there anew gets back what its user had added to it
+		// before it was taken out
+		from := old
+		if from == nil {
+			from = ownBack(a.Own[s.Name])
+		}
 		// the tools turned off, in the list its entry has of them
 		var off *toolsEdit
 		prev := a.ToolsOff[s.Name]
@@ -631,7 +651,7 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		}
 		offMine := prev
 		if how == toolsInEntry {
-			e, m, err := entryToolsEdit(t.MCP, old, prev, s.DisabledTools)
+			e, m, err := entryToolsEdit(t.MCP, from, prev, s.DisabledTools)
 			if err != nil {
 				res.fail(id, "mcp:"+s.Name, err)
 			}
@@ -645,16 +665,17 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 				continue
 			}
 		}
-		if write("mcp:"+s.Name, func() error { return t.MCP.putEntry(s, off.apply(t.MCP.merged(s, old))) }) {
+		if write("mcp:"+s.Name, func() error { return t.MCP.putEntry(s, off.apply(t.MCP.merged(s, from))) }) {
 			mine = append(mine, s.Name)
 			toolsOff[s.Name] = offMine
-			startup[s.Name] = t.MCP.written(s, old)
+			startup[s.Name] = t.MCP.written(s, from)
 		} else if old != nil {
 			toolsOff[s.Name] = prev // the entry is as it was
 			startup[s.Name] = wroteOf(a.Startup, a.Calls, s.Name)
 		}
 	}
 	a.MCP = mine
+	a.dropOwn(l, mine)
 	for k := range startup {
 		if !slices.Contains(mine, k) {
 			delete(startup, k)
@@ -1426,6 +1447,7 @@ func SaveServer(old string, s Server) (*Result, error) {
 			l.MCP = slices.Delete(l.MCP, i, i+1)
 			if old != s.Name {
 				l.renameProjectServers(old, s.Name)
+				l.renameOwn(old, s.Name)
 			}
 		}
 		if old == "" {
