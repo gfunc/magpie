@@ -733,6 +733,18 @@ at a URL on the gateway kept for an hour (the same key reads it), a video at
 (provider/model, one of those the tool's schema lists, for `magpie tool`
 `--model`). Left out, the one in Settings is used. One that isn't listed, or
 that a gateway key may not use, is refused with the models that may be used.
+`generate_video`'s `vendor_params` is an object of the model vendor's own
+fields, sent as they are: `{"aspect_ratio": "9:16"}` for a relay's model that
+takes no `size` (`magpie tool generate_video "a kite" --vendor-params
+'{"aspect_ratio": "9:16"}'`). No `size` is sent unless one is given.
+`generate_image` takes the same, for what its other arguments don't cover:
+`{"negative_prompt": "text", "seed": 42}`, or `{"output_format": "gif",
+"frame_count": 9}` for a model that draws GIFs. The images API
+(`/v1/images/generations`, `/v1/images/edits`) sends such fields on too. A
+GPT Image or DALL·E model gets only those OpenAI documents, a model on
+Alibaba Cloud's own API `negative_prompt`, `prompt_extend`, `seed` and
+`watermark`, one on OpenRouter those of its Image API; a ChatGPT account,
+Copilot, Grok, Gemini, ModelScope and a model that draws in chat get none.
 
 Magpie Image Recognition (*Library → MCP → Discover*, or
 `/mcp/magpie/vision` as an HTTP MCP server) has `read_video` beside
@@ -2953,8 +2965,11 @@ each of these groups ordered by the share used.
   plan, or whose model costs nothing there, go first, the one whose free
   quota is lost soonest first: at its next reset, or when its credits
   expire if sooner. For an account that also has weekly or monthly quota,
-  its 5-hour reset doesn't count. A paid one takes requests only when no
-  free one has quota left, the paid as Quota first orders them. An image,
+  its 5-hour reset doesn't count. A model that costs nothing goes by its
+  own free tokens' reset where the account's card tells one (WorkBuddy
+  AI's 24-hour tokens), not by the plan's credits. A paid one takes
+  requests only when no free one has quota left, the paid as Quota first
+  orders them. An image,
   video, speech, transcription, embedding or rerank model counts as free
   only where its provider or you say so: a public list's price of 0 is as
   often one it lacks.
@@ -4003,7 +4018,8 @@ computer too: a request without a key is refused 401 even on loopback, a
 browser page or app the gateway otherwise lets in there (Origin `null`, an
 app's scheme, a `*.localhost` page) included; a read-only key 403
 `gateway_key_read_only`; a key held to a budget, models or accounts 403
-`gateway_key_held`, whether or not it is told quotas. The account is
+`gateway_key_held`, whether or not it is told quotas, and so is a
+short-lived key, held to anything or not. The account is
 always named (400 without `user`). A second ask for the same account
 while one is out is answered 409. Another magpie's Codex card uses this,
 and so can an app reading `/v1/magpie/quotas/cards`, such as a DSH
@@ -4022,8 +4038,8 @@ with `why` `container`, `package` (with `manager` and `command`),
 automatic updates off here, or a build that isn't a release, nothing is
 asked. Like the Codex reset, it takes an enabled gateway key with full
 access, from this computer too, and never answers a browser page: a
-read-only key is refused 403 `gateway_key_read_only` and a held key 403
-`gateway_key_held`.
+read-only key is refused 403 `gateway_key_read_only`, and a held or a
+short-lived key 403 `gateway_key_held`.
 
 A Remote magpie can also be pushed its update from here, for a computer
 whose own link to GitHub is poor: a saved Remote magpie's editor shows
@@ -5712,7 +5728,12 @@ page goes with all its versions, sealed with the passphrase:
 
 - A page's data, comments, permissions and shared link stay on their own
   machine, and so does a version with more than 32 MiB of new files. The
-  status names the pages whose newest version is one of those.
+  status names the pages whose newest version is one of those. **Largest page
+  to sync** in the sync's section raises that to 128 MB, 512 MB or 1 GB for
+  the pages of this machine (`magpie webdav page-size 32|128|512|1024`, the
+  same for `s3`, `azure`, `drive` and `github`). Such a version goes in parts
+  of 8 MiB, over several syncs if it has to, and the other machines take it
+  whatever they are set to, from a magpie that knows of parts on.
 - A page deleted on one machine is deleted on the others. Where it has data,
   comments or a shared link, it is archived instead.
 - When two machines change the same page before they sync, both pages are kept:
@@ -5880,9 +5901,10 @@ MAGPIE_OTEL_ENABLED=true MAGPIE_OTEL_ENDPOINT=http://localhost:4318 magpie serve
   exports (the app, or `magpie serve`), so restart it after changing them.
 
 For Langfuse, pick **Collector › Langfuse**, then the host (Cloud EU
-`https://cloud.langfuse.com`, Cloud US `https://us.cloud.langfuse.com`, or
-**Self-hosted** with your own address, which also takes another Langfuse
-Cloud region such as `https://jp.cloud.langfuse.com`) and the project's public
+`https://cloud.langfuse.com`, Cloud US `https://us.cloud.langfuse.com`, Cloud
+Japan `https://jp.cloud.langfuse.com`, or **Self-hosted** with your own
+address, which also takes any other Langfuse Cloud address, such as
+`https://hipaa.cloud.langfuse.com`) and the project's public
 and secret keys (Langfuse › Settings › API Keys). magpie saves them as the
 endpoint `<host>/api/public/otel` and the header
 `Authorization: Basic <base64(public-key:secret-key)>`, kept with the other
