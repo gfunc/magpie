@@ -1428,6 +1428,7 @@ function renderUsage() {
   // scope toggle visible when narrowed to "Through magpie" so the reader can
   // switch back to All even with 0 gateway calls
   $("#usageScopeBar").hidden = empty && usageVia === "all";
+  placeUsageYear();
   $("#usageScope").hidden = empty;
   $("#chart").hidden = empty;
   for (const id of ["usageAgents", "usageModels"]) $("#" + id).hidden = empty;
@@ -1715,13 +1716,74 @@ function renderUsage() {
   if (quotas && (u.accounts?.some((g) => g.own?.calls) || $("#subscriptionUsage .quota-own"))) renderQuotas();
 }
 
+// The entry does not depend on the selected period. Nothing in the
+// player, including the year-long read, is loaded on an Overview poll.
+function usageReviewYear(d = new Date()) {
+  return d.getFullYear() - (d.getMonth() === 0 ? 1 : 0);
+}
+
+let usageStoryRun, usageReviewAsked = false;
+function closeUsageStory() {
+  usageStoryRun?.abort();
+  usageStoryRun = null;
+  $("#usageStory")?.classList.remove("busy");
+}
+
+async function playUsageYear(year) {
+  if (usageStoryRun) return;
+  const run = usageStoryRun = new AbortController();
+  const b = $("#usageStory");
+  b.classList.add("busy");
+  try {
+    const story = await import(new URL("plugins/usage/annual/open.js", document.baseURI).href);
+    if (run.signal.aborted) return;
+    b.classList.remove("busy");
+    await story.open(year, run.signal, (shown, summary) => {
+      if (shown === usageReviewYear()) b.querySelector("small").textContent = summary;
+    });
+  } catch (err) {
+    if (!run.signal.aborted) statusErr(err);
+  } finally {
+    if (usageStoryRun === run) closeUsageStory();
+  }
+}
+
+// Keep the link outside the scope bar when the current period is empty.
+function placeUsageYear() {
+  const strip = $("#usageYear"), bar = $("#usageScopeBar");
+  if (strip.classList.contains("small") && !bar.hidden) {
+    if (strip.parentNode !== bar) bar.insertBefore(strip, $("#usageVia"));
+  } else if (strip.parentNode === bar) $("#usagePane").prepend(strip);
+}
+
+function renderUsageYear() {
+  const strip = $("#usageYear"), play = $("#usageStory"), fold = $("#usageYearFold");
+  const year = usageReviewYear();
+  strip.hidden = false;
+  strip.classList.toggle("small", kept("usageYearFold", 0) === year);
+  placeUsageYear();
+  if (strip.dataset.year !== String(year)) play.querySelector("small").textContent = "";
+  strip.dataset.year = year;
+  const title = t("{year} in review", { year });
+  play.querySelector("b").textContent = title;
+  play.ariaLabel = title + " · " + t("Play recap");
+  play.onclick = () => playUsageYear();
+  fold.title = fold.ariaLabel = t("Collapse the recap");
+  fold.onclick = () => {
+    keep("usageYearFold", year);
+    strip.classList.add("small");
+    placeUsageYear();
+    play.focus({ preventScroll: true });
+  };
+}
+
 // recapButton shows the Overview's way to its year in review (0x0717_ on
 // X), the sheet recap.js draws, imported the first time it is pressed
 let recapAsked = null;
 function recapButton() {
   const b = $("#usageRecap");
-  const d = new Date();
-  b.textContent = t("{year} in review", { year: d.getMonth() === 0 ? d.getFullYear() - 1 : d.getFullYear() });
+  const title = t("{year} in review", { year: usageReviewYear() });
+  b.title = b.ariaLabel = title + " · " + t("View yearly totals");
   b.hidden = false;
   b.onclick = (e) => {
     e.stopPropagation();
@@ -2137,10 +2199,11 @@ function overviewCards(list) {
 }
 // A provider's cards can be shown inside another's on the Overview
 // (FrankYa25198244 on X: a relay's own quota source, a custom provider
-// kept for its numbers, on the card of the provider it pays for), from the
-// card's menu (Merge into…), kept in magpie's settings (usageBound, from's
-// provider id to the one whose card takes it). Only what the Overview
-// draws: routing, keys, alerts and the quota history keep each apart, and
+// kept for its numbers, on the card of the provider it pays for; 长安 on
+// Discord: a provider's spend too, and a card that holds others, which go
+// along), from the card's menu (Merge into…), kept in magpie's settings
+// (usageBound, from's provider id to the one whose card takes it). Only
+// what the Overview draws: routing, keys, alerts and the quota history keep each apart, and
 // the table, the tray panel and the menu bar draw them apart. Each keeps
 // its own rows, resets and curves in a box of its own under the card's;
 // the card adds what magpie counted of its provider in the period, which a
@@ -2152,7 +2215,7 @@ const knownProviders = () => (providers || providersEarly?.got)?.providers || nu
 // usageBoundTo: the provider q's card goes on, or "": one bound to itself,
 // to one bound on, or to one magpie no longer has is shown on its own
 function usageBoundTo(q) {
-  const on = state.settings?.usageBound || {}, to = !q.spend && on[q.provider], list = knownProviders();
+  const on = state.settings?.usageBound || {}, to = on[q.provider], list = knownProviders();
   return to && to !== q.provider && !on[to] && (!list || list.some((p) => p.id === to) || quotas?.some((x) => x.provider === to)) ? to : "";
 }
 // boundCards: the Overview's cards in order, each bound provider's on the
@@ -2246,7 +2309,7 @@ function drawBound(card, first, part) {
   }
   // a remote's card: its accounts' figures alone
   if (!usage || first.remote) return;
-  card.querySelector(".quota-spend")?.remove();
+  card.querySelector(":scope > .quota-spend")?.remove();
   const row = spendRow({ provider: first.provider, spend: usage.providers?.find((g) => g.id === first.provider) || { calls: 0 } });
   row.title = t("Calls through magpie in this period");
   card.append(row);
@@ -2489,7 +2552,7 @@ function quotaCardMenu(target, card, subs, from) {
     // a card shown inside another's, or the ones shown inside this one
     // their way back (boundCards)
     ...(subs[0].remote ? [] : subs[0].bound || []).map((g, i) => ({ name: t("Show {name} on its own", { name: quotaName(g[0]) }), literal: true, icon: MOVE_UP, sep: !i, run: () => bindQuotaCard(g[0].provider, "") })),
-    ...(subs[0].bound || subs[0].spend || who || peeked.length ? [] : [{ name: "Merge into…", icon: MERGE_INTO, sep: true, run: () => pickBound(anchor, subs[0]) }]),
+    ...(subs[0].made || subs[0].remote || who || peeked.length ? [] : [{ name: "Merge into…", icon: MERGE_INTO, sep: true, run: () => pickBound(anchor, subs[0]) }]),
     // the ones hidden already, from the menu that hid them
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
   ]);
@@ -2754,10 +2817,12 @@ async function pickBound(anchor, q) {
     .map((x) => ({ ...x, note: x.name === x.id ? "" : x.id }));
   provCombo("provPop", anchor, { items, head: "Merge into", pick: (to) => bindQuotaCard(q.provider, to) });
 }
-// bindQuotaCard shows from's cards inside to's on the Overview, or on
-// their own again (to ""): drawn at once, put back if the save fails
+// bindQuotaCard shows from's cards inside to's on the Overview, the ones
+// inside its own with them, or on their own again (to ""): drawn at once,
+// put back if the save fails
 async function bindQuotaCard(from, to) {
   const prev = state.settings || {}, usageBound = { ...prev.usageBound };
+  if (to) for (const k in usageBound) if (usageBound[k] === from) usageBound[k] = to;
   if (to) usageBound[from] = to; else delete usageBound[from];
   state.settings = { ...prev, usageBound };
   renderQuotas();
@@ -4415,6 +4480,28 @@ function panelHeatLoad() {
     fit();
   }).catch(() => {}).finally(() => { if (panelHeatFlight === want) panelHeatFlight = null; });
 }
+
+// The short invitation belongs to the year, not to the panel's period,
+// computer or provider. Dismissing it leaves Overview's entry alone.
+function panelYearCard() {
+  const d = new Date(), year = usageReviewYear(d);
+  if (d.getMonth() !== 0 && !(d.getMonth() === 11 && d.getDate() >= 21)) return;
+  if (kept("panelYearDismissed", 0) === year) return;
+  const card = el("div", "pu-year");
+  const open = el("button", "pu-review"), dismiss = el("button", "pu-dismiss", "×");
+  open.dataset.feature = "usage";
+  open.type = dismiss.type = "button";
+  open.append(el("b", "", t("{year} in review", { year })), el("span", "", t("Open recap") + " ›"));
+  open.onclick = () => api("window/main?view=usage&tab=usage&recap=1", {}).catch(statusErr);
+  dismiss.title = dismiss.ariaLabel = t("Dismiss this year's reminder");
+  dismiss.onclick = () => {
+    keep("panelYearDismissed", year);
+    card.remove();
+  };
+  card.append(open, dismiss);
+  return card;
+}
+
 // The card, drawn from what was read for the picks shown (nothing yet, or
 // another pick's: hidden), and a read asked for when that is old.
 function panelHeatCard() {
@@ -5729,6 +5816,13 @@ function renderUsageTab() {
   $("#sessRange").hidden = !on;
   $("#ctxRange").hidden = usageTab !== "context";
   $("#usagePane").hidden = usageTab !== "usage";
+  if (usageTab === "usage") {
+    renderUsageYear();
+    if (usageReviewAsked) {
+      usageReviewAsked = false;
+      playUsageYear();
+    }
+  }
   $("#ledgerPane").hidden = usageTab !== "requests";
   $("#sessionsPane").hidden = !on;
   ledReqShown();
@@ -7316,6 +7410,7 @@ if (mode === "window" && params.get("view") === "usage") {
   // An explicit destination takes precedence over the remembered tab.
   const tab = params.get("tab");
   if (tab === "requests" || tab === "usage") usageTab = tab;
+  usageReviewAsked = tab === "usage" && params.get("recap") === "1";
   // a total in the menu bar opens the Overview at its period
   const per = params.get("period");
   if (keptPeriod(per)) period = per;
@@ -7331,7 +7426,7 @@ if (mode === "window" && params.get("view") === "usage") {
   // a way in, not the reader's pick: they go once the Requests are left
   for (const [k, x] of [["provider", ledProvider], ["agent", ledAgent], ["purpose", ledPurpose], ["computer", ledComputer], ["via", ledVia]]) if (x) ledLent.add(k);
   const u = new URL(location.href);
-  for (const k of ["tab", "provider", "agent", "computer", "card", "purpose", "via", "period"]) u.searchParams.delete(k);
+  for (const k of ["tab", "provider", "agent", "computer", "card", "purpose", "via", "period", "recap"]) u.searchParams.delete(k);
   history.replaceState(null, "", u);
 }
 
@@ -7614,9 +7709,19 @@ function creditDays(daily, named) {
 // the observer's call WebKit reports a ResizeObserver loop). What is in a
 // card is watched too, so one that only shrinks is packed again (#2059).
 const usagePack = new ResizeObserver(() => { if (!usagePackFrame) usagePackFrame = requestAnimationFrame(packUsage); });
+// A late module can grow a card between frames. ResizeObserver runs
+// after layout, too late for the first frame with the new lines. Pack
+// when that module finishes drawing the last account, once per draw.
+const packedDraws = new WeakSet();
 function packUsageNow(list) {
   drawFoldAll();
   packUsage();
+  for (const name of ["creditsHeldSay", "keyLimitLine", "ownLine"]) {
+    const draw = modWait[name];
+    if (!draw || packedDraws.has(draw)) continue;
+    packedDraws.add(draw);
+    draw.then(packUsage);
+  }
   usagePack.disconnect();
   usagePack.observe(list);
   for (const card of list.children) {

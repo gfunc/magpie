@@ -193,6 +193,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       return { page, errors, posts };
     };
     const row = (page, name) => page.locator("#registryList .registry-row", { has: page.locator(".name", { hasText: name }) }).first();
+    // the theme's quiet colour, read from the page: upstream darkens it for
+    // contrast (1724a90c6), so a literal here goes stale
+    const faintOf = (page) => page.evaluate(() => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--faint)";
+      probe.style.display = "none";
+      document.body.append(probe);
+      const color = getComputedStyle(probe).color; // resolved, as a row's own colour is read
+      probe.remove();
+      return color;
+    });
     // the On/Off selector's pressed half, by aria state: one opt pressed,
     // saying which
     const segAt = (loc) => loc.locator(".segs .opt[aria-pressed='true']");
@@ -218,7 +229,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const url = row(page, W.en.url);
       const code = url.locator("code");
       assert.equal(await code.textContent(), "http://127.0.0.1:3425/api.json");
-      assert.equal(await code.evaluate((e) => getComputedStyle(e).color), "rgb(185, 185, 194)", "greyed while off"); // the light theme's --faint
+      const faint = await faintOf(page);
+      assert.equal(await code.evaluate((e) => getComputedStyle(e).color), faint, "greyed while off"); // the theme's --faint
       assert.equal((await url.locator(".sub").textContent()).trim(), W.en.hint);
       assert.equal(await url.locator("button.copy").count(), 1, "the copy sits beside the URL while off");
       // the effort pick shows the Default label; the menu lists six
@@ -261,10 +273,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const on = row(page, W.en.serve).locator(".segs .opt", { hasText: "On" });
       await reach(page, on);
       await on.click();
+      const faint = await faintOf(page);
       await page.waitForFunction((faint) => {
         const code = document.querySelector("#registryList .registry-row:nth-child(2) code");
         return code !== null && getComputedStyle(code).color !== faint;
-      }, "rgb(185, 185, 194)", { timeout: 8000 });
+      }, faint, { timeout: 8000 });
       assert.equal(posts.length, 1);
       assert.equal(posts[0].registryOn, true);
       assert.deepEqual(posts[0].registryBuckets, WIRES, "the keep keys ride the save");
@@ -273,7 +286,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(posts[0].registrySync, false);
       const url = row(page, W.en.url);
       assert.equal(await url.locator("button.copy").count(), 1, "the copy stays while on");
-      assert.notEqual(await url.locator("code").evaluate((e) => getComputedStyle(e).color), "rgb(185, 185, 194)", "the URL is not greyed while on");
+      assert.notEqual(await url.locator("code").evaluate((e) => getComputedStyle(e).color), faint, "the URL is not greyed while on");
     }
 
     // the groups selector posts its own key, alone — the seg moves at the
