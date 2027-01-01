@@ -58,6 +58,8 @@ magpie.plugin("library", (ctx) => {
   let modal = null;      // what the library has open in the dialog
   const hid = new Set(); // the write failures the reader hid, by agent and what (#3745)
 
+  // a pin, the title bar's (index.html #pin) at 16: a tool always given
+  const PIN = "M8 11.33v3.34 M6 7.17a1.33 1.33 0 0 1-.74 1.19l-1.19.6a1.33 1.33 0 0 0-.74 1.2v.51a.67.67 0 0 0 .67.67h8a.67.67 0 0 0 .67-.67v-.51a1.33 1.33 0 0 0-.74-1.2l-1.19-.6A1.33 1.33 0 0 1 10 7.17v-2.5A.67.67 0 0 1 10.67 4a1.33 1.33 0 0 0 0-2.67H5.33a1.33 1.33 0 0 0 0 2.67.67.67 0 0 1 .67.67z";
   const GLYPH = {
     star: "M8 2.6l1.65 3.35 3.7.54-2.68 2.6.63 3.68L8 11.04l-3.3 1.73.63-3.68-2.68-2.6 3.7-.54z",
     cmd: "M3 4.5h10v7H3z M5.5 7l1.5 1.2-1.5 1.3 M8.5 9.5h2",
@@ -231,7 +233,10 @@ magpie.plugin("library", (ctx) => {
     return ids.some((id) => c.listed.has(id)) && !ids.some((id) => c.ids.has(id));
   }
   // what a new item starts with: the agents chosen, or all when none is
-  const chosenOf = (list) => { const l = list.filter((a) => !unchosen(a)); return l.length ? l : list; };
+  // (an Orca bot, pickOnly, starts with nothing, #11377)
+  const chosenOf = (list) => { const can = list.filter((a) => !a.pickOnly), l = can.filter((a) => !unchosen(a)); return l.length ? l : can; };
+  // the agents a menu lists: those in view, or all when none is
+  const inView = (list) => { const l = list.filter((a) => !unchosen(a)); return l.length ? l : list; };
   // a list of agents' rows: those chosen or on, and the rest, which go
   // behind one row (foldedRow, under the Agents page's Not set up) while
   // three or more do and one stays: two folded into one saved a row and
@@ -1400,7 +1405,7 @@ magpie.plugin("library", (ctx) => {
     const told = written(res.problems).filter((p) => !settled || failure(p) || settled.includes(p.agent));
     if (told.length) {
       const p = told[0];
-      status(t("{agent}: {error}", { agent: tilde(nameOf(p.agent)), error: p.error }) + (told.length > 1 ? " " + t("(and {n} more)", { n: told.length - 1 }) : ""), "warn", 8000);
+      status(t("{agent}: {error}", { agent: tilde(nameOf(p.agent)), error: problemSaid(p.error) }) + (told.length > 1 ? " " + t("(and {n} more)", { n: told.length - 1 }) : ""), "warn", 8000);
       return;
     }
     const n = res.changed?.length || 0;
@@ -1486,7 +1491,7 @@ magpie.plugin("library", (ctx) => {
       const li = el("li");
       const who = p.what.startsWith("project:") ? tilde(p.agent) : p.agent ? nameOf(p.agent) : "";
       if (who) li.append(el("b", "", who), el("span", "lib-problems-sep", " · "));
-      li.append(el("span", "", problemWhat(p.what)), el("span", "lib-problems-err", p.error));
+      li.append(el("span", "", problemWhat(p.what)), el("span", "lib-problems-err", problemSaid(p.error)));
       ul.append(li);
     }
     // an agent's own skills in the library's way are settled right here:
@@ -4880,6 +4885,9 @@ magpie.plugin("library", (ctx) => {
       acts.append(b);
     }
     if (a.edited) {
+      const take = button(t("Take into the library"), "action", () => change("instructions/save", { take: [a.agent] }, t("{agent}'s changes are in the library now", { agent: a.name })));
+      take.title = t("Puts what was changed in {agent}'s files into the shared text, for every agent that gets it", { agent: a.name });
+      acts.append(take);
       const b = button(t("Write the library's text again"), "action", () => change("instructions/save", { rewrite: [a.agent] }, t("{agent}'s file has the library's text again", { agent: a.name })));
       b.title = t("Replaces what was changed in magpie's part of the file; the file is kept aside first");
       acts.append(b);
@@ -6680,7 +6688,7 @@ magpie.plugin("library", (ctx) => {
     const caret = typing && [typing.selectionStart, typing.selectionEnd];
     const ul = el("ul", "lib-toollist");
     ul.onscroll = () => toolsAt.set(name, ul.scrollTop);
-    const off = toolsOffOf(name);
+    const off = toolsOffOf(name), pinned = toolsPinnedOf(name), pins = pinActs(name);
     for (const tl of list) {
       const li = el("li", "lib-tool" + (off.includes(tl.name) ? " off" : ""));
       const txt = el("div", "lib-tooltxt");
@@ -6688,7 +6696,10 @@ magpie.plugin("library", (ctx) => {
       top.append(el("span", "lib-toolname mono", tl.name));
       txt.append(top);
       if (tl.description) txt.append(el("span", "lib-tooldesc", tl.description));
-      li.append(txt, toolSwitch(name, tl.name, !off.includes(tl.name)));
+      li.append(txt);
+      const on = pinned.includes(tl.name);
+      if (pins || on) li.append(toolPin(name, tl.name, on));
+      li.append(toolSwitch(name, tl.name, !off.includes(tl.name)));
       toolArgs(li, top, name, tl);
       ul.append(li);
     }
@@ -6733,34 +6744,72 @@ magpie.plugin("library", (ctx) => {
     };
     return s;
   }
-  async function setToolsOff(name, want) {
-    const w = toolsSending.get(name);
+  const setToolsOff = (name, want) => sendTools(toolsSending, "library/servers/tools", name, want, (box) => {
+    // the switches go back to what the library has
+    const off = toolsOffOf(name);
+    for (const s of box.querySelectorAll(".lib-switch[data-tool]")) {
+      const on = !off.includes(s.dataset.tool);
+      s.classList.toggle("on", on);
+      s.setAttribute("aria-checked", String(on));
+      s.closest("li")?.classList.toggle("off", !on);
+    }
+  });
+  // sendTools saves name's list of tools want, held in sending until it is
+  // answered: a click meanwhile only changes what is sent next. On an error
+  // back paints each open list as the library has it.
+  async function sendTools(sending, route, name, want, back) {
+    const w = sending.get(name);
     if (w) { w.want = want; return; }
     const me = { want };
-    toolsSending.set(name, me);
+    sending.set(name, me);
     let sent = null, v = null;
     try {
       while (!sent || sent.join("\n") !== me.want.join("\n")) {
         sent = me.want;
-        v = await api("library/servers/tools", { name, names: sent });
+        v = await api(route, { name, names: sent });
       }
-      toolsSending.delete(name);
+      sending.delete(name);
       take(v);
       report(v, t("Tools of {name} saved", { name }));
     } catch (e) {
-      toolsSending.delete(name);
+      sending.delete(name);
       status(e.message, "err");
-      // the switches go back to what the library has
-      for (const box of page.querySelectorAll(`.lib-tools[data-server="${CSS.escape(name)}"]`)) {
-        const off = toolsOffOf(name);
-        for (const s of box.querySelectorAll(".lib-switch[data-tool]")) {
-          const on = !off.includes(s.dataset.tool);
-          s.classList.toggle("on", on);
-          s.setAttribute("aria-checked", String(on));
-          s.closest("li")?.classList.toggle("off", !on);
-        }
-      }
+      for (const box of page.querySelectorAll(`.lib-tools[data-server="${CSS.escape(name)}"]`)) back(box);
     }
+  }
+  // A tool can be pinned (nuzar_0 on X): the model is always given it whole,
+  // where the router or the agent would have it searched for first. The pin
+  // shows where it does something: a server in the router, or Pi's own
+  // entry, and on a tool already pinned, to take it off.
+  const toolsPinning = new Map(); // server → { want: the tools pinned, as last clicked }
+  const toolsPinnedOf = (name) => toolsPinning.get(name)?.want || lib.servers.find((s) => s.name === name)?.shownTools || [];
+  const pinActs = (name) => {
+    const s = lib.servers.find((x) => x.name === name);
+    return !!s && (!!lib.mcpHub && inHub(s) || (s.agents || []).some((id) => /^pi([@#]|$)/.test(id)));
+  };
+  function paintPin(b, on) {
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.title = on ? t("Always given to the model. Click to let it be searched for again.") : t("Always give this tool to the model, without a search first");
+  }
+  function toolPin(name, tool, on) {
+    const b = el("button", "lib-toolpin");
+    b.type = "button";
+    b.dataset.tool = tool;
+    b.setAttribute("aria-label", t("Always give {tool} to the model", { tool }));
+    b.append(svg(PIN, 13, 1.4));
+    paintPin(b, on);
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const now = b.getAttribute("aria-pressed") !== "true";
+      paintPin(b, now);
+      const cur = toolsPinnedOf(name);
+      sendTools(toolsPinning, "library/servers/tools-shown", name, now ? [...new Set([...cur, tool])].sort() : cur.filter((x) => x !== tool), (box) => {
+        const pinned = toolsPinnedOf(name);
+        for (const p of box.querySelectorAll(".lib-toolpin")) paintPin(p, pinned.includes(p.dataset.tool));
+      });
+    };
+    return b;
   }
   // A tool's arguments can have defaults (rigentei on X): what a call
   // leaves out is filled in with them where it goes through magpie. They
@@ -7748,6 +7797,7 @@ magpie.plugin("library", (ctx) => {
       const id = field2(d.oauth?.clientId, t("Client ID"), (v) => { a().clientId = v.trim(); signBox?.redraw(); });
       const secret = field2(d.oauth?.clientSecret, t("Client secret"), (v) => { a().clientSecret = v.trim(); signBox?.redraw(); });
       secret.type = "password";
+      noFill(secret);
       const port = field2(d.oauth?.callbackPort || "", t("Callback port"), (v) => {
         port.value = v.replace(/\D/g, "").slice(0, 5);
         a().callbackPort = Number(port.value) || 0;
@@ -12026,7 +12076,7 @@ magpie.plugin("library", (ctx) => {
     head.onclick = () => { isOpen ? openProjects.delete(p.dir) : openProjects.add(p.dir); projectShown.delete(p.dir); render(); };
     head.title = hk ? (isOpen ? t("Hide its hooks") : t("Pick the hooks it gets")) : ins ? (isOpen ? t("Hide its instructions") : t("Write its instructions")) : plg ? (isOpen ? t("Hide its plugins") : t("Pick the plugins it gets")) : sub ? (isOpen ? t("Hide its subagents") : t("Pick the subagents it gets")) : mcp ? (isOpen ? t("Hide its servers") : t("Pick the servers it gets")) : isOpen ? t("Hide its skills") : t("Pick the skills it gets");
     card.append(head);
-    if (p.problems?.[""]) card.append(el("div", "lib-err", p.problems[""]));
+    if (p.problems?.[""]) card.append(el("div", "lib-err", problemSaid(p.problems[""])));
     if (!isOpen) return card;
     card.dataset.dir = p.dir;
     projectMainOnly(p, card);
@@ -12646,6 +12696,19 @@ magpie.plugin("library", (ctx) => {
     ? t("{agent} reaches {skill} through the skill router, which can't leave it out in one project: set it to not go through the router first", { agent: a.name, skill: s.name })
     : "";
 
+  // A project's problem as Go says it (library.ProjectKeySaid), in the
+  // reader's language when it is one of these; any other as it is.
+  const KEY_SAID = [
+    /^(?<name>\S+) goes into the project's git, and a key of this server's would go with it/,
+    /^This server has a key, and magpie couldn't tell whether (?<name>\S+) stays out of the project's git \((?<why>.*)\): keep the key/s,
+  ];
+  function problemSaid(text) {
+    const [inGit, unknown] = KEY_SAID.map((re) => text?.match(re)?.groups);
+    if (inGit) return t("{name} goes into this project's git, and so would this server's key, in plain text: keep the key in a variable and name the variable in the server", inGit);
+    if (unknown) return t("This server has a key, and magpie can't tell whether {name} stays out of this project's git ({why}): keep the key in a variable and name the variable in the server", unknown);
+    return text;
+  }
+
   // The project's card, open on the MCP tab: each library server with the
   // chips of the agents that read a project's own servers.
   function projectServers(p, card) {
@@ -12655,7 +12718,7 @@ magpie.plugin("library", (ctx) => {
       row._server = s.name;
       const w = el("div", "who");
       const n = el("div", "name mono", s.name);
-      const problem = p.problems?.["mcp:" + s.name];
+      const problem = problemSaid(p.problems?.["mcp:" + s.name]);
       if (problem) n.append(tag(t("Not written"), "warn", problem));
       w.append(n);
       const sub = el("div", "sub mono", problem || serverLine(s));
@@ -15240,7 +15303,7 @@ magpie.plugin("library", (ctx) => {
       if (items.every((it) => ids.some((id) => has(it).includes(id)))) opts.push({ v: "\x00", ticked: true, name, literalName: true, note: "" });
       else add.push({ a, o: no ? { v: "\x00", ticked: false, off: true, name, literalName: true, note: no } : { v: a.id, ids, name, literalName: true, note: "" } });
     }
-    const listed = chosenOf(add.map((x) => x.a));
+    const listed = inView(add.map((x) => x.a));
     opts.push(...add.filter((x) => listed.includes(x.a)).map((x) => x.o));
     opts.push({ v: "\x02", go: true, always: true, name: t("Bring in"), literalName: true, note: "" });
     openProtoMenu(b, opts, [], (ids) => bringIn(kind, items.map((x) => hooks ? x.hook.name : x.name), ids.flatMap((v) => opts.find((o) => o.v === v).ids), opts.filter((o) => o.ticked || ids.includes(o.v)).map((o) => o.name), b, hooks && items.map((f) => f.key)),
@@ -16056,7 +16119,7 @@ magpie.plugin("library", (ctx) => {
     const firsts = [];
     for (const i of x.inputs || []) {
       const f = field2("", i.placeholder || (i.where === "env" ? i.key : ""), (v) => { values[i.key] = v.trim(); });
-      if (i.secret) f.type = "password";
+      if (i.secret) f.type = "password", noFill(f);
       f.classList.add("mono");
       f.dataset.key = i.key;
       firsts.push(f);

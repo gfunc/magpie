@@ -5284,10 +5284,13 @@ type lockedWriter struct{ run *subscriptionRun }
 func (w *lockedWriter) Write(p []byte) (int, error) {
 	// the interactive mode's helper says on its own line why it ended,
 	// then Claude Code's screen row by row (claudetui.Run): the user's
-	// folders and secrets taken out (logSafe), as a one-off run's are
+	// folders and secrets taken out (logSafe), as a one-off run's are. A
+	// screen can show the conversation: none of it with Show request
+	// content off (kept_words.go)
 	if bodyHas(p, "claude-tui: ") {
+		hide := HidesRequestText()
 		for _, l := range strings.Split(string(p), "\n") {
-			if why, ok := strings.CutPrefix(l, "claude-tui: "); ok {
+			if why, ok := strings.CutPrefix(l, "claude-tui: "); ok && !(hide && strings.HasPrefix(why, "screen| ")) {
 				log.Printf("claude: %s", logSafe(why))
 			}
 		}
@@ -5746,6 +5749,8 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
 		}
 		if inside || cut {
+			// asked again the same model answers, and nobody fell back
+			fell := refused && model != "" && model != replyModel
 			inside, cut, refused, syntheticRefusal, refusedDetails = false, false, false, false, nil
 			before, this = before.plus(this, false), Usage{}
 			// Claude Code's fallback model answering: a reply told
@@ -5753,7 +5758,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			// its prompt is the reply's, the messages before billed as
 			// its Deferred (after)
 			v := usage(u)
-			v.restart = true
+			v.restart, v.fellBack = true, fell
 			if model == replyModel {
 				model = ""
 			}
@@ -5809,6 +5814,16 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			r.mu.Lock()
 			atOnce := time.Since(r.answeredAt) < sameMessageGap
 			r.mu.Unlock()
+			if len(args) == 0 || string(args) == "null" {
+				// Its input isn't written yet (#4611): it is held back
+				// from now on, so its message tells it whole even when
+				// that message is read before the call's own turn below
+				// (#12082). Marked only then, a message read first was
+				// taken for one left out and the call was told by nothing.
+				pmu.Lock()
+				unheard[id] = true
+				pmu.Unlock()
+			}
 			time.AfterFunc(callFirst, func() {
 				defer contained("a call Claude Code made before its message")
 				pmu.Lock()
@@ -10465,6 +10480,9 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 		came := false  // of the reply, or of what its agent did, anything
 		unpasted := "" // the refusal the turn is asked again for
 		see := func(ev Event) bool {
+			if ev.Usage.fellBack {
+				noteFellBack(r.Context())
+			}
 			switch ev.Kind {
 			case KAlive:
 				if sw.quiet() >= keepaliveGap {
@@ -10540,6 +10558,9 @@ func relayFailing(w http.ResponseWriter, r *http.Request, from provider.Protocol
 	var said relayText
 	var stop string
 	for ev := range events {
+		if ev.Usage.fellBack {
+			noteFellBack(r.Context())
+		}
 		switch ev.Kind {
 		case KText:
 			said.add(ev.Text)
