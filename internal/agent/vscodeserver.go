@@ -27,6 +27,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/jsonread"
 )
 
 // vscodeServerKind has no bin and no extensions folder of its own: detected
@@ -104,7 +106,7 @@ func vscodeServerGens(servers string) []string {
 // read: unknown is not unsupported.
 func vscodeServerChatOf(gen string) (vscodeChat, bool) {
 	b, err := os.ReadFile(filepath.Join(gen, "server", "extensions", "copilot", "package.json"))
-	if err == nil && gjson.ValidBytes(b) {
+	if err == nil && jsonread.ValidBytes(b) {
 		version := gjson.GetBytes(b, "version").String()
 		supported := false
 		for _, p := range gjson.GetBytes(b, "contributes.languageModelChatProviders").Array() {
@@ -133,7 +135,7 @@ func vscodeInsidersGate(when string) bool {
 // from its product.json; "" when it can't be read.
 func vscodeServerVersion(gen string) string {
 	b, err := os.ReadFile(filepath.Join(gen, "server", "product.json"))
-	if err != nil || !gjson.ValidBytes(b) {
+	if err != nil || !jsonread.ValidBytes(b) {
 		return ""
 	}
 	return gjson.GetBytes(b, "version").String()
