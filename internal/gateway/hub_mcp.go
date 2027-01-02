@@ -102,6 +102,9 @@ type HubCaller struct {
 	Client  string
 	Session string
 	Base    string
+	// Sent is the run a comment on a page started that the call is from
+	// (sentRunOf), "" for any other
+	Sent string
 }
 
 // The _meta keys a call of magpie's image server carries its caller in:
@@ -119,6 +122,8 @@ const (
 	// HubBaseMeta is the _meta key a call of Magpie Artifacts carries
 	// HubCaller.Base in, for a caller on another computer
 	HubBaseMeta = "magpie/base"
+	// HubSentMeta is the one it carries HubCaller.Sent in
+	HubSentMeta = "magpie/sent"
 )
 
 type hubCallerKey struct{}
@@ -708,6 +713,10 @@ type hubTool struct {
 	// (hubToolNamed)
 	unlisted bool
 }
+
+// HubEntry is the name of the one entry the hub is given to an agent by:
+// Claude Code has a hub tool as mcp__<HubEntry>__<HubToolName>.
+const HubEntry = "magpie"
 
 // hubSep is between a server's name and its tool's in the hub's names.
 const hubSep = "__"
@@ -1341,6 +1350,9 @@ func (s *Server) hubCall(r *http.Request, agent string, t hubTool, args json.Raw
 	if !local(r) {
 		c.Base = imageMCPBase(r)
 	}
+	if run := sentRunOf(r, cmp.Or(hubCallerClient(r, agent, meta), HubAgentOf(agent)), ""); run != nil {
+		c.Sent = run.key
+	}
 	r = r.WithContext(WithHubCaller(r.Context(), c))
 	return s.hubMCPRun(r, agent, t, args)
 }
@@ -1358,6 +1370,11 @@ func (s *Server) hubMCPRun(r *http.Request, agent string, t hubTool, args json.R
 	// refused whichever way it was found
 	if who := access.Caller(r.Context()); !who.MCPAllows(t.Server, t.Tool) {
 		return toolResult(keyMCPToolRefused(who, t.Server, t.Tool), true)
+	}
+	// so is one that isn't open to a run a comment started; the servers run
+	// by a command are the Library's to judge (Call)
+	if t.Own != "" && t.Own != SearchMCPPath && HubCallerOf(r.Context()).Sent != "" {
+		return toolResult(SentClosed, true)
 	}
 	release, err := reserveFor(access.Caller(r.Context()), int64(len(args)), "", limitClock())
 	if err != nil {

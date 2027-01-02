@@ -60,6 +60,7 @@ import (
 	"github.com/yetone/magpie/internal/ownenv"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/profile"
+	"github.com/yetone/magpie/internal/projectmask"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/sessions"
@@ -440,8 +441,13 @@ type partlyRead struct {
 }
 
 type stateJSON struct {
-	Agents   []agentJSON   `json:"agents"`
-	Clients  []clientJSON  `json:"clients"` // who a request may come from, by id
+	Agents  []agentJSON  `json:"agents"`
+	Clients []clientJSON `json:"clients"` // who a request may come from, by id
+	// Callers are the clients magpie knows no agent for: the ones the user
+	// named, by a look of their own or by the gateway key they send, and the
+	// apps found (namedClients). A page draws a request from one by it, and
+	// still lets the user name it, as it doesn't an agent of Clients.
+	Callers  []clientJSON  `json:"callers,omitempty"`
 	Profiles []profileJSON `json:"profiles"`
 	Catalog  string        `json:"catalog"`
 	Notice   string        `json:"notice,omitempty"` // advice after a change, e.g. "restart Codex"
@@ -1123,6 +1129,9 @@ func searchState(s *settingsJSON) {
 		}
 		s.SearchVendors = append(s.SearchVendors, j)
 	}
+	// which ones are picked, shown: no request goes to them, so an
+	// account whose allowance was never read isn't waited for (#12168)
+	release := provider.Unwaited()
 	s.SearchProvider = gateway.Searcher()
 	s.SearchAuto, s.SearchUnused = gateway.AutoSearcher(), gateway.SearcherUnused()
 	s.SearchEfforts, s.SearchEffortNow = gateway.SearchEfforts(), gateway.SearchEffortNow()
@@ -1130,7 +1139,9 @@ func searchState(s *settingsJSON) {
 		s.SearchFailed = &searchFailedJSON{Searcher: f.Searcher, Why: f.Why, NothingFound: f.NothingFound, NotSearched: f.NotSearched, Instead: f.Instead, At: f.At}
 	}
 	s.SearchChoices = []searchChoiceJSON{}
-	for _, c := range gateway.Searchers() {
+	choices := gateway.Searchers()
+	release()
+	for _, c := range choices {
 		p := c.Provider
 		j := searchChoiceJSON{ID: p.ID, Name: p.Shown(), Icon: p.Icon, Small: c.Small, SmallName: names[p.ID+"/"+c.Small], Models: []modelRef{}, Service: c.Service, ServiceOwn: c.ServiceOwn, Own: c.Own, Search: c.Search}
 		for _, m := range c.Models {
@@ -1322,8 +1333,10 @@ func settingsState() settingsJSON {
 	s.CheckinPlugins = provider.PluginCheckins()
 	s.CheckinRelays = provider.RelayCheckins()
 	s.CheckinAccounts = provider.CheckinAccounts()
+	release := provider.Unwaited() // as the searcher above
 	s.VisionAuto, s.VisionModels, s.VisionMissing = gateway.AutoVision(), []modelRef{}, gateway.VisionMissing()
 	s.VisionEfforts, s.VisionEffortNow = gateway.VisionEfforts(), gateway.VisionEffortNow()
+	release()
 	// the pickers below offer each provider's models the newest first
 	// (elis_pina on X)
 	newest := provider.NewestFirst(provider.Served())
@@ -4176,6 +4189,39 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
+	// the projects sent unmasked while masking is on (#10565): a folder
+	// listed, one taken off, or both. A field left out changes nothing
+	mux.HandleFunc("POST /api/settings/unmasked-projects", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Add    string `json:"add"`
+			Remove string `json:"remove"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Add != "" {
+			dir, err := projectmask.Typed(in.Add)
+			if err == nil {
+				_, _, err = projectmask.Add(dir)
+			}
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+		}
+		if in.Remove != "" {
+			dir, err := projectmask.Typed(in.Remove)
+			if err == nil {
+				_, err = projectmask.Remove(dir)
+			}
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+		}
+		writeJSON(rw, settingsState())
+	})
 	// the GitHub token the library's requests to GitHub carry: set, or
 	// taken away with ""
 	mux.HandleFunc("POST /api/settings/github-token", func(rw http.ResponseWriter, r *http.Request) {
@@ -4705,7 +4751,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	speedsAPI(mux)
 	modelPriceRoutes(mux)
 	devListen(mux)
-	return noFramedAPI(held(mux))
+	return noFramedAPI(slowReads(held(mux), slowAfter))
 }
 
 // noFramedAPI turns away a request for /api that no page of the window's
@@ -4850,6 +4896,9 @@ func state() stateJSON {
 	all := heldAgents()
 	for _, a := range agent.ClientsIn(all) {
 		s.Clients = append(s.Clients, clientJSON{ID: a.ID, Name: a.Name, Icon: a.Icon})
+	}
+	for _, a := range namedClients() {
+		s.Callers = append(s.Callers, clientJSON{ID: a.ID, Name: a.Name, Icon: a.Icon})
 	}
 	detected := agent.DetectedIn(all)
 	ranBy := agent.RanBy(detected)

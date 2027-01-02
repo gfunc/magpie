@@ -1861,8 +1861,10 @@ magpie.plugin("library", (ctx) => {
     if (lib) back.title = t("magpie keeps a copy of every file before it writes it.") + "\n" + tilde(lib.backups);
     else back.disabled = true;
     acts.append(more, back);
-    // Artifacts' way in where the header's row has no tab for it (markNav)
-    const art = button("", "lib-toart", () => window.show("artifacts"));
+    // Artifacts' way in where the header's row has no tab for it (markNav).
+    // jumpFrom (app.js) gives the header its Back: nothing on the page led
+    // back here (saddestasianman on X)
+    const art = button("", "lib-toart", () => { jumpFrom("artifacts"); window.show("artifacts"); });
     art.title = t("Artifacts");
     art.append(glyph(GLYPH.doc, "lib-mini"), el("span", "", t("Artifacts")));
     art.setAttribute("aria-label", t("Artifacts"));
@@ -2003,6 +2005,7 @@ magpie.plugin("library", (ctx) => {
   let memDraft = null;   // its fields as typed
   let memRemoving = null; // the memory whose Delete was clicked once
   let memMore = false;   // the Advanced fold under the card, opened by the user
+  let instrMore = false; // the one under the instructions' agents
   let mcpMore = null;    // the MCP tab's Advanced fold, as the user left it
   let skillMore = null;  // the Skills tab's Advanced fold, as the user left it
   // Select (RealZeroP27 on X): a box on each memory shown, and a bar that
@@ -4237,6 +4240,18 @@ magpie.plugin("library", (ctx) => {
     const skip = shownAgents().filter((a) => !a.instructions && !a.asleep);
     if (skip.length) body.append(el("p", "lib-aside", t(skip.length > 1 ? "{agents} keep no user-wide instructions file." : "{agents} keeps no user-wide instructions file.", { agents: skip.map((a) => a.name).join(", ") })));
     body.append(...asleepAsides(rows.filter((a) => a.asleep)));
+    // an edited row's Take into the library, done by itself (AXmake110 on X).
+    // Open while it is on, or while the user keeps it open.
+    {
+      const what = t("Take agents' edits into the library automatically");
+      const [more, rest] = advFold({ cls: "lib-instrmore", open: instrMore || !!iv.takeEdits, keep: (o) => { instrMore = o; }, inner: "list lib-list" });
+      const r = el("div", "row lib-row lib-instrtake");
+      const w = el("div", "who");
+      w.append(el("div", "name", what));
+      r.append(glyph(GLYPH.rule), w, toggle(!!iv.takeEdits, what, (on) => change("instructions/save", { takeEdits: on }, on ? t("Agents' edits go into the library by themselves now") : t("Agents' edits stay in their own files until you take them"))));
+      rest.append(r);
+      body.append(more);
+    }
     // a project's own, so the shared ones keep what holds everywhere
     // (VictorHong1022 on X), as a project has skills of its own
     renderProjects(body, "instructions");
@@ -6331,8 +6346,41 @@ magpie.plugin("library", (ctx) => {
     const about = s.description || "";
     return skillAboutPut(sub, about, (p, tr) => {
       if (!s.note) p.textContent = tr || about;
-      p.title = [s.note, tr, about, tr && translateSaid()].filter(Boolean).join("\n\n");
+      p._said = [s.note, tr, about, tr && translateSaid()].filter(Boolean).join("\n\n");
+      subTitle(p);
     });
+  }
+  const subTitle = (p) => { p.title = [p._use, p._said].filter(Boolean).join("\n\n"); };
+
+  // When each of the Library's skills was last called up by an agent, and
+  // whether it is in use now, at the start of its row's line
+  // (CHENGJIAHEGOXIS on X, #12176). It is the line's data-used, drawn by
+  // library.css: the line's text is the description's, put again when its
+  // translation comes, and the row keeps its height. Read behind the page,
+  // at most once a minute; a read that failed says nothing
+  let skillUse = null, skillUseAsking = null; // { at, skills: name → { calls, ago, now } }
+  function loadSkillUse() {
+    if (skillUseAsking || skillUse && Date.now() - skillUse.at < 60000) return;
+    skillUseAsking = api("sessions/library-skills")
+      .then((v) => {
+        if (!v?.skills) return;
+        skillUse = { at: Date.now(), skills: v.skills };
+        for (const p of page.querySelectorAll(".lib-skill > .who > .sub")) paintSkillUse(p);
+      })
+      .catch(() => {})
+      .finally(() => { skillUseAsking = null; });
+  }
+  function paintSkillUse(p) {
+    const u = p._skill && skillUse?.skills[p._skill];
+    p._said ??= p.title;
+    // no description: its line is laid out as none until something is in it
+    if (u && !p.firstChild) p.append(el("i"));
+    p.classList.toggle("lib-usenow", !!u?.now);
+    if (u) p.dataset.used = u.now ? t("In use now") : !u.ago ? t("Used today") : u.ago === 1 ? t("Used yesterday") : t("Used {n} days ago", { n: u.ago });
+    else delete p.dataset.used;
+    p._use = !u ? "" : (u.calls === 1 ? t("1 call in the last 30 days") : t("{n} calls in the last 30 days", { n: num(u.calls) }))
+      + (u.now ? "\n" + t("A session that called it today is still going") : "");
+    subTitle(p);
   }
 
   function serverRow(s, all) {
@@ -10408,6 +10456,7 @@ magpie.plugin("library", (ctx) => {
     // library, while the agent still has some of its own
     if (all.length < 2 || !all.some((a) => a.id === skillAgent) || !lib.skills.length && !lib.partial && !foundShown().length && !sameShown().length) skillAgent = "";
     pickingFor("skills", lib.skills);
+    if (lib.skills.length) queueMicrotask(loadSkillUse);
     // not checked since magpie started, or not for a while: the page
     // checks by itself, once, after it is drawn (#1449), whichever part
     // shows
@@ -14396,7 +14445,12 @@ magpie.plugin("library", (ctx) => {
     if (callsLine) who.append(callsLine);
     const sub = el("div", "sub", s.missing ? t("Its folder is gone from the library") : "");
     sub.title = s.description || "";
-    who.append(s.missing ? sub : aboutSub(noteSub(s.note, sub), s));
+    const line = s.missing ? sub : aboutSub(noteSub(s.note, sub), s);
+    if (!s.missing) {
+      line._skill = s.name;
+      paintSkillUse(line);
+    }
+    who.append(line);
     // where it came from is in its sheet, and in the row's tooltip: a
     // third line on every row, a path or a link mostly naming the group
     // or part it sits under, made the list hard to read (YujunT46308 on X)

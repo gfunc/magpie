@@ -3448,19 +3448,40 @@ window can have one of its own, set from its meter: a five-hour window at
 50% and a weekly one at 40%, or no cap on one window. The account is held
 while any window is past its own. A window can also keep pace, set from
 the same meter (or `magpie provider account-cap <id> <account> --window
-<window> pace`): the account is held once it has used a larger share of
-the window than the share of its time gone by, the gray line on its bar,
-and goes on by itself once time is two points past what was used, so the
-window lasts until it resets. The first 5% of a window is always free to
-use, so the first requests of one that has just begun go through, on your
-only account too; and those two points mean it doesn't stop and start
-with every request after that. Nothing is held in the last 2% of the
-window's time, and a window whose length or reset isn't known can't keep
-pace. Where a row has no meter to turn it off on (its usage can't be
+<window> pace`): the account is held once it has used what the window's
+pace has freed so far, and goes on by itself once more is free, so the
+window lasts until it resets. A window longer than a day frees an even
+share of itself a day, about 14% of a 7-day one: the day's share can be
+used without a stop, what a day leaves stays free for the days after it,
+and once it is used up the account waits for the next day. Days are 24
+hours counted from when the window began, so each begins at the time of
+day the window resets, and on the last one everything left is free. A
+window of a day or less frees its share as its time goes by, the gray
+line on its bar: the account goes on once time is two points past what
+was used, so it doesn't stop and start with every request, and nothing is
+held in the last 2% of its time. The first 5% of any window is always
+free to use, so the first requests of one that has just begun go through,
+on your only account too. A window whose length or reset isn't known
+can't keep pace. Where a row has no meter to turn it off on (its usage can't be
 read, or a key's with Usage switched off), its usage cap's menu does. A cap and the pace can both be set on one
 window; whichever comes first holds. A magpie older than this one
 doesn't know the setting and drops it when it saves the provider, on
-every computer that syncs with it. A usage cap is still a stop on what
+every computer that syncs with it. The caps of an account, or of a key
+whose usage magpie reads, can stop chosen models only (Stops in the cap's
+and the meter's menu once a cap or the pace is set, or `magpie provider
+account-cap <id> <account> --models <a,b>`; `--models all` is every model
+again): a plan shared by a team can stop its dearest model at 80% of the
+week while the others go on. It is one list for all of the account's caps,
+its windows' own, amounts and pace too. A request for a model on it is
+moved or refused as at any cap; the others go on as if there were no cap,
+until the vendor's own limit. What isn't a cap holds every model still: a
+window used up, a rest, a spend cap or budget, extra usage kept off and a
+cap on Claude's Usage credits window. A model counts at any effort or
+context size. An account whose caps stop some models only isn't at its cap
+as a whole: the sign-in Codex, pi or Antigravity uses isn't switched away
+from it. The list is kept when the cap is lifted. A magpie older than this
+one stops every model at the cap, and drops the list when it saves the
+provider. A usage cap is still a stop on what
 magpie has read, not a guarantee: a turn already under way can take an
 account past it, so a 99% cap doesn't promise 1% is left.
 Claude is different: magpie never asks
@@ -3626,10 +3647,11 @@ It exposes:
 | `/v1beta/models/{model}:generateContent` | Google Gemini (also `:streamGenerateContent`, `:countTokens`) |
 | `/v1/audio/transcriptions`, `/v1/audio/translations` | OpenAI speech to text (multipart, passed through; DeepSeek's own is asked at its API) |
 | `/v1/audio/speech`       | OpenAI text to speech (JSON in, the vendor's audio or SSE streamed back; DeepSeek's own is asked at its API) |
+| `/v1/realtime`           | OpenAI Realtime, a WebSocket for a talk by voice (below) |
 | `/v1/models`, `/v1beta/models` | the catalog            |
 | `/v1/codex/models`       | the catalog as Codex's `model_catalog_url` reads it ([Codex on another computer](#providers-and-the-gateway)) |
 | `/api/version`, `/api/tags`, `/api/show` | the catalog as an Ollama server lists it, for a client that takes a custom endpoint only as Ollama (below) |
-| `/mcp/magpie/hub` | MCP (Streamable HTTP): every MCP server in the Library, as one server, for any app, while *Library → MCP → MCP router* is on |
+| `/mcp/magpie/hub` | MCP (Streamable HTTP): every MCP server in the Library, as one server, for any app, while *Library → MCP → MCP router* is on. An app that takes MCP servers only as commands runs `magpie mcp hub` instead (command `magpie`, arguments `mcp`, `hub`): the same router over stdio |
 | `/mcp/magpie/hub/{agent}` | MCP (Streamable HTTP): the Library's MCP servers ticked for that agent, as one server, while *Library → MCP → MCP router* is on |
 | `/v1/magpie/native/{provider}/{path}` | a provider's own API, as it is (GET, POST, PUT, PATCH, DELETE; below) |
 
@@ -3757,6 +3779,18 @@ models are named `provider/model`.
   `input` and `instructions` are masked as your redaction settings say;
   the answer is audio, so a masked value is read aloud as its
   placeholder.
+- A talk by voice (`/v1/realtime?model=…`, a WebSocket) takes OpenAI's
+  realtime events, its `model` a magpie id such as
+  `openai/gpt-realtime-2.1` or a realtime model of Alibaba's DashScope.
+  Events go both ways as they came, their text masked as your redaction
+  settings say and the audio not.
+  Volcengine's full-duplex voice (Seeduplex) goes the same way with a key
+  of its speech console: add a provider with the address
+  `https://openspeech.bytedance.com/api/v3`, that key and the model
+  `1.2.6.1`, and open `/v1/realtime?model=<provider>/1.2.6.1`. The client
+  sends the events Volcengine documents, `session.create` first, and a
+  gateway key in place of the vendor's. Volcengine's page on it names no
+  token count, so its tokens may be missing from the usage log.
 - Every reply names who answered in `X-Magpie-Provider` (the provider)
   and `X-Magpie-Model` (`provider/model`), and so does the usage log. A
   conversation's reply, a stream too, also says its route's id in
@@ -4236,9 +4270,12 @@ prints as `cache hit`. magpie records `input` as the prompt's tokens that
 were neither read from nor written to the cache, for every vendor, so the
 three together are the whole prompt; `cache_read / (input + cache_read)`
 would leave the tokens written to the cache out of it. `cache_unknown` is
-the prompt of calls whose vendor didn't say what it cached (Kiro), left out
-of both sides. `cache_hit_rate` is missing when no call's vendor counted
-its prompt (#10921).
+the prompt of calls with no cache to count, left out of both sides: those
+whose vendor didn't say what it cached (Kiro), and embeddings, reranking,
+decisions, images, videos, transcriptions and speech, which no vendor
+caches (#12099). A decision is known by its model (Jev, Clef) or by
+`/v1/decisions`. `cache_hit_rate` is missing when nothing else is left
+(#10921).
 
 A period is `today`, `7d`, `30d` or `all`, which begin at a local
 midnight; days picked as `YYYY-MM-DD..YYYY-MM-DD` (either end may name its
@@ -4487,6 +4524,21 @@ asks nobody and prints what was read, saying so on stderr, so a status line
 can run it in a loop. `--json` prints the card as `magpie quota --json` does,
 with `readAt` (when it was read) and `error` (why it couldn't be).
 
+With Skydive switched on in the app, `magpie quota` shows each ChatGPT
+account's Skydive allowance after its Codex windows ("Skydive 7d 38%"), and
+`--json` gives it as `skydive` on the account's card, apart from `windows`:
+
+```
+"skydive": {"user":"a@example.com","readAt":"2027-01-01T09:00:00Z","windows":[
+  {"name":"7 days","used":38,"resetsAt":"2027-01-04T09:00:00Z","trial":true},
+  {"name":"14 days","used":null}]}
+```
+
+`used` is null for a share ChatGPT didn't tell, and `unknown: true` with no
+windows says that nothing is known. It is shown and nothing else: no
+account rests, is passed over or is switched from for it.
+`GET /v1/magpie/quotas` leaves it out.
+
 `magpie quota wait <provider|account>` blocks until that subscription (any
 of its accounts magpie has on) or that one account has allowance again — no
 window that stops it used up — then exits 0, so a long task stopped by its
@@ -4511,12 +4563,13 @@ account's Usage card) turns it off for that account: once magpie's latest
 reading of its windows, refreshed about every minute, shows one used up,
 the gateway holds it as used up till the window renews, and requests go to
 the other accounts, groups and fallbacks; with none left, the request gets a
-429 saying why, unless the account spends its resets by itself and its week
-is used up, when a reset is spent first. `magpie quota credits <account>
-last` (or *Only after everything else* under *Use credits*) keeps the
-credits but spends them last: once a window is used up, the account is
-tried after every other account, key and fallback that isn't on its
-credits, so the order goes subscription, then API key, then the credits.
+429 saying why, and that the account still has credits when it does, unless
+the account spends its resets by itself and its week is used up, when a
+reset is spent first. `magpie quota credits <account> last` (or *Only after
+everything else* under *Use credits*) keeps the credits but spends them
+last: once a window is used up, the account is tried after every other
+account, key and fallback that isn't on its credits, so the order goes
+subscription, then API key, then the credits.
 `magpie quota credits <account> first` (or *Before moving to another
 account* under *Use credits*, on the Usage card or under the account's ⋯
 in its provider's editor) spends them before moving on: by default magpie
@@ -5695,6 +5748,7 @@ magpie settings get usageAlert
 magpie settings set noBird on   # checked and saved as the window saves it
 magpie settings set redactWords acme,globex
 magpie settings set maskingOff on   # masking off as a whole, your own words too; every choice under it is kept for when it is on
+magpie settings unmasked-projects add ~/code/site   # send this project's requests to every provider as written while masking is on; in doubt a request is masked (list, remove <folder>, --json)
 magpie settings reset theme     # back to its default
 magpie settings set dayStart 4   # a day starts at 4:00 (0 to 6): the Usage page and daily and monthly key caps cut days there; the Sessions page does not yet
 magpie settings set cardColumns 3   # the Usage page's allowance cards in 3 columns at every window width (1 to 4; 0 fits as many as there is room for)
